@@ -9,12 +9,13 @@ export interface PetProfile {
   name: string;
   source: "builtin" | "custom";
   builtinKind?: BuiltinPetKind;
-  /** Data URL for custom uploaded pet (processed PNG with alpha). */
+  /** Tight-cropped transparent PNG Data URL for custom cutout pet. */
   imageDataUrl?: string;
   /** Sticker white outline toggle for custom images. */
   stickerOutline?: boolean;
   accentColor: string;
   catchphrase: string;
+  patLines?: string[];
   personality: string;
 }
 
@@ -26,6 +27,11 @@ export const BUILTIN_PETS: PetProfile[] = [
     builtinKind: "orange-cat",
     accentColor: "#f59e0b",
     catchphrase: "喵～代码写不完的，先伸个懒腰！",
+    patLines: [
+      "呼噜呼噜～手感不错嘛",
+      "再摸一下我就真不让你写代码了哦",
+      "别忘了眨眨眼、喝口温水呀～",
+    ],
     personality: "黏人撒娇型",
   },
   {
@@ -35,15 +41,25 @@ export const BUILTIN_PETS: PetProfile[] = [
     builtinKind: "chaos-goose",
     accentColor: "#fb7185",
     catchphrase: "嘎！再不休息我就把你鼠标叼走！",
+    patLines: [
+      "嘎嘎！谁允许你戳鹅头的！",
+      "脖子往前伸成乌龟啦，坐直！",
+      "再肝下去，今晚鼠标归我保管！",
+    ],
     personality: "毒舌督促型",
   },
   {
     id: "builtin-pixel-shiba",
-    name: "像素柴犬",
+    name: "元气柴犬",
     source: "builtin",
     builtinKind: "pixel-shiba",
     accentColor: "#ea580c",
     catchphrase: "汪！主人的颈椎需要充能啦！",
+    patLines: [
+      "汪汪！给你加满元气值！",
+      "尾巴摇成螺旋桨啦，歇一会陪我玩嘛",
+      "站起来走两步，精神百倍！",
+    ],
     personality: "元气陪伴型",
   },
   {
@@ -53,6 +69,11 @@ export const BUILTIN_PETS: PetProfile[] = [
     builtinKind: "chill-capybara",
     accentColor: "#84cc16",
     catchphrase: "情绪稳定，喝口温水，万事不慌。",
+    patLines: [
+      "头顶橘子稳如泰山…",
+      "深呼吸，吸气…呼气…世界很和平",
+      "需求慢慢改，身体要紧。",
+    ],
     personality: "佛系护肝型",
   },
 ];
@@ -139,134 +160,4 @@ export function saveActivePetId(
   storage: Storage = localStorage
 ): void {
   storage.setItem(ACTIVE_PET_STORAGE_KEY, petId);
-}
-
-/**
- * Pure frontend image processor for L1 custom photo -> desktop pet sticker:
- * - Scales down to max 360x360 keeping aspect ratio
- * - Optional corner-sampled background removal with tolerance (0..120)
- * - Optional cute white sticker outline
- */
-export async function processCustomPetImage(
-  file: File,
-  options: { removeBgTolerance: number; stickerOutline: boolean }
-): Promise<string> {
-  const bitmapUrl = await readFileAsDataUrl(file);
-  const img = await loadHtmlImage(bitmapUrl);
-
-  const maxSide = 360;
-  const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
-  const w = Math.max(1, Math.round(img.width * scale));
-  const h = Math.max(1, Math.round(img.height * scale));
-  const pad = options.stickerOutline ? 14 : 4;
-
-  const workCanvas = document.createElement("canvas");
-  workCanvas.width = w;
-  workCanvas.height = h;
-  const wctx = workCanvas.getContext("2d");
-  if (!wctx) return bitmapUrl;
-
-  wctx.drawImage(img, 0, 0, w, h);
-
-  if (options.removeBgTolerance > 0) {
-    const imgData = wctx.getImageData(0, 0, w, h);
-    const data = imgData.data;
-
-    // Sample average background color from the 4 corners
-    const corners = [
-      0,
-      (w - 1) * 4,
-      (h - 1) * w * 4,
-      ((h - 1) * w + (w - 1)) * 4,
-    ];
-    let bgR = 0;
-    let bgG = 0;
-    let bgB = 0;
-    let opaqueCorners = 0;
-    for (const idx of corners) {
-      if (data[idx + 3] > 200) {
-        bgR += data[idx];
-        bgG += data[idx + 1];
-        bgB += data[idx + 2];
-        opaqueCorners += 1;
-      }
-    }
-
-    if (opaqueCorners > 0) {
-      bgR /= opaqueCorners;
-      bgG /= opaqueCorners;
-      bgB /= opaqueCorners;
-      const tol = options.removeBgTolerance;
-      const softBand = 20;
-
-      for (let i = 0; i < data.length; i += 4) {
-        if (data[i + 3] === 0) continue;
-        const dr = data[i] - bgR;
-        const dg = data[i + 1] - bgG;
-        const db = data[i + 2] - bgB;
-        const dist = Math.sqrt(dr * dr + dg * dg + db * db);
-        if (dist <= tol) {
-          data[i + 3] = 0;
-        } else if (dist < tol + softBand) {
-          const factor = (dist - tol) / softBand;
-          data[i + 3] = Math.round(data[i + 3] * factor);
-        }
-      }
-      wctx.putImageData(imgData, 0, 0);
-    }
-  }
-
-  const outCanvas = document.createElement("canvas");
-  outCanvas.width = w + pad * 2;
-  outCanvas.height = h + pad * 2;
-  const octx = outCanvas.getContext("2d");
-  if (!octx) return workCanvas.toDataURL("image/png");
-
-  if (options.stickerOutline) {
-    const radius = 6;
-    const steps = 16;
-    octx.save();
-    // Create solid white silhouette on an offscreen canvas
-    const sil = document.createElement("canvas");
-    sil.width = w;
-    sil.height = h;
-    const sctx = sil.getContext("2d");
-    if (sctx) {
-      sctx.drawImage(workCanvas, 0, 0);
-      sctx.globalCompositeOperation = "source-in";
-      sctx.fillStyle = "#ffffff";
-      sctx.fillRect(0, 0, w, h);
-
-      for (let i = 0; i < steps; i++) {
-        const angle = (i / steps) * Math.PI * 2;
-        octx.drawImage(
-          sil,
-          pad + Math.cos(angle) * radius,
-          pad + Math.sin(angle) * radius
-        );
-      }
-    }
-    octx.restore();
-  }
-
-  octx.drawImage(workCanvas, pad, pad);
-  return outCanvas.toDataURL("image/png");
-}
-
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error("读取图片失败"));
-    reader.readAsDataURL(file);
-  });
-}
-
-function loadHtmlImage(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error("解码图片失败"));
-    img.src = src;
-  });
 }
