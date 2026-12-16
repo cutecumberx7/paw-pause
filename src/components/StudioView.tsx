@@ -48,18 +48,17 @@ import {
   validatePetImageFile,
   type PetProfile,
 } from "../core/petLibrary";
-import { POMODORO_PRESETS } from "../core/pomodoroEngine";
+import { POMODORO_PRESETS, type BreakModeId } from "../core/pomodoroEngine";
 import { notifyStateSync, requestBreakPreview } from "../core/tauriBridge";
 import { PetCanvas } from "./PetCanvas";
 
-type StudioTab = "library" | "cutout" | "pomodoro";
+type StudioTab = "modes" | "library" | "cutout";
 type BrushMode = "erase" | "restore";
 
 interface StudioViewProps {
-  /** When embedded inside browser preview modal, provide close callback. */
   onCloseEmbedded?: () => void;
   onEmbeddedStateChange?: () => void;
-  onEmbeddedBreakPreview?: () => void;
+  onEmbeddedBreakPreview?: (modeId?: BreakModeId) => void;
 }
 
 export function StudioView({
@@ -67,7 +66,7 @@ export function StudioView({
   onEmbeddedStateChange,
   onEmbeddedBreakPreview,
 }: StudioViewProps) {
-  const [tab, setTab] = useState<StudioTab>("library");
+  const [tab, setTab] = useState<StudioTab>("modes");
   const [customPets, setCustomPets] = useState<PetProfile[]>(() =>
     loadCustomPets()
   );
@@ -79,11 +78,13 @@ export function StudioView({
   );
   const [toast, setToast] = useState<string | null>(null);
 
-  // Cutout workshop state
+  // AI Cutout workshop state
   const [sourceFile, setSourceFile] = useState<File | null>(null);
-  const [petName, setPetName] = useState("我的爱宠");
-  const [catchphrase, setCatchphrase] = useState("停手！快起来喝口水伸个懒腰！");
+  const [sourcePreviewUrl, setSourcePreviewUrl] = useState<string>("");
+  const [petName, setPetName] = useState("咪咪");
+  const [catchphrase, setCatchphrase] = useState("主人，工作辛苦啦！该休息一下摸摸我啦～");
   const [stickerOutline, setStickerOutline] = useState(true);
+  const [outlineWidth, setOutlineWidth] = useState(7);
   const [cutoutBusy, setCutoutBusy] = useState(false);
   const [cutoutProgress, setCutoutProgress] = useState<CutoutProgress | null>(
     null
@@ -106,6 +107,9 @@ export function StudioView({
   const paintingRef = useRef(false);
 
   const allPets = [...BUILTIN_PETS, ...customPets];
+  const activePet =
+    allPets.find((p) => p.id === activePetId) ?? BUILTIN_PETS[0];
+  const breakModes = breakModeRegistry.list();
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -119,7 +123,6 @@ export function StudioView({
     onEmbeddedStateChange?.();
   };
 
-  // Redraw display canvas whenever compare toggle or edits happen
   const redrawEditorCanvas = () => {
     const display = displayCanvasRef.current;
     const src = comparingOriginal
@@ -141,7 +144,8 @@ export function StudioView({
     if (!work) return;
     const url = finalizePetSprite(work, {
       stickerOutline,
-      maxSide: 380,
+      outlineWidth,
+      maxSide: 400,
     });
     setLivePreviewUrl(url);
   };
@@ -154,7 +158,7 @@ export function StudioView({
     if (workingCanvasRef.current) {
       refreshLiveSpritePreview();
     }
-  }, [stickerOutline]);
+  }, [stickerOutline, outlineWidth]);
 
   const handleSelectPet = (id: string) => {
     setActivePetId(id);
@@ -183,6 +187,16 @@ export function StudioView({
     broadcastSync("settings-updated");
   };
 
+  const triggerPreviewMode = (modeId: BreakModeId) => {
+    if (onEmbeddedBreakPreview) {
+      onEmbeddedBreakPreview(modeId);
+    } else {
+      void requestBreakPreview(modeId);
+    }
+    const label = modeId === "mischief-grab" ? "模式 2：捣蛋抢鼠标" : "模式 1：巨宠霸屏";
+    showToast(`已在桌面触发「${label}」演出！`);
+  };
+
   const loadSourceFileAndRunAI = async (file: File) => {
     const validation = validatePetImageFile(file);
     if (!validation.ok) {
@@ -201,11 +215,10 @@ export function StudioView({
 
     try {
       const dataUrl = await readFileAsDataUrl(file);
+      setSourcePreviewUrl(dataUrl);
       const img = await loadImageFromSrc(dataUrl);
       const origCanvas = imageToCanvas(img, 768);
       originalCanvasRef.current = origCanvas;
-
-      // Immediately run AI subject segmentation to isolate ONLY the pet
       await runAICutout(file, origCanvas);
     } catch (err) {
       setCutoutError(err instanceof Error ? err.message : "图片加载失败");
@@ -218,15 +231,13 @@ export function StudioView({
     setCutoutProgress({
       stage: "loading-model",
       percent: 5,
-      label: "正在启动 AI 主体识别引擎...",
+      label: "正在启动本地 AI 宠物识别模型...",
     });
 
     try {
       const aiCanvas = await extractPetWithAI(file, (p) =>
         setCutoutProgress(p)
       );
-
-      // Align AI mask canvas to exact dimensions of origCanvas so Restore Brush matches pixel-for-pixel
       const aligned = document.createElement("canvas");
       aligned.width = origCanvas.width;
       aligned.height = origCanvas.height;
@@ -241,17 +252,16 @@ export function StudioView({
       setCutoutModeUsed("ai");
       redrawEditorCanvas();
       refreshLiveSpritePreview();
-      showToast("AI 主体抠图完成！可用画笔微调边缘");
+      showToast("AI 主体抠图完成！可用橡皮擦/还原笔微调边缘");
     } catch (err) {
       console.warn("[PawPause] AI cutout failed, falling back:", err);
-      // Graceful offline fallback: border-connected flood fill
       const fallback = extractPetWithFloodFill(origCanvas, floodTolerance);
       workingCanvasRef.current = fallback;
       setCutoutModeUsed("floodfill");
       redrawEditorCanvas();
       refreshLiveSpritePreview();
       setCutoutError(
-        "AI 模型加载失败（可能是网络受限），已自动切换为「离线边缘去背」模式，你也可以直接用橡皮擦/还原笔手动精修。"
+        "AI 模型下载受限，已自动切换为「离线边界去背」模式，你也可以直接用橡皮擦/还原笔手动精修。"
       );
     } finally {
       setCutoutBusy(false);
@@ -285,7 +295,6 @@ export function StudioView({
     if (f) void loadSourceFileAndRunAI(f);
   };
 
-  // Interactive Erase / Restore Brush
   const getCanvasPoint = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const canvas = displayCanvasRef.current;
     if (!canvas) return null;
@@ -317,7 +326,6 @@ export function StudioView({
       wctx.arc(x, y, radius, 0, Math.PI * 2);
       wctx.fill();
     } else {
-      // Restore original pixels within soft circle clip
       wctx.beginPath();
       wctx.arc(x, y, radius, 0, Math.PI * 2);
       wctx.clip();
@@ -335,7 +343,6 @@ export function StudioView({
     const wctx = work.getContext("2d");
     if (!wctx) return;
 
-    // Push undo snapshot before stroke
     undoStackRef.current.push(wctx.getImageData(0, 0, work.width, work.height));
     if (undoStackRef.current.length > 15) undoStackRef.current.shift();
     setUndoCount(undoStackRef.current.length);
@@ -375,6 +382,7 @@ export function StudioView({
       name: petName.trim() || "我的爱宠",
       source: "custom",
       imageDataUrl: livePreviewUrl,
+      takeoverImageUrl: livePreviewUrl,
       stickerOutline,
       accentColor: "#f59e0b",
       catchphrase: catchphrase.trim() || "到时间休息啦！",
@@ -396,15 +404,6 @@ export function StudioView({
     setTab("library");
   };
 
-  const handleTriggerPreviewBreak = () => {
-    if (onEmbeddedBreakPreview) {
-      onEmbeddedBreakPreview();
-    } else {
-      void requestBreakPreview();
-    }
-    showToast("已通知桌面宠物立即演示「巨宠霸屏」！");
-  };
-
   const livePreviewPet: PetProfile = {
     id: "preview-temp",
     name: petName,
@@ -416,116 +415,344 @@ export function StudioView({
     personality: "预览",
   };
 
-  const breakModes = breakModeRegistry.list();
+  const orangeCatPreview = BUILTIN_PETS[0];
+  const goosePreview = BUILTIN_PETS[1];
 
   return (
-    <div className="studio-shell">
-      <aside className="studio-sidebar">
-        <div className="studio-brand">
-          <div className="brand-mark">🐾</div>
+    <div className="glass-studio-shell">
+      {/* Top Frosted Glass Header matching Image 5 */}
+      <header className="glass-topbar">
+        <div className="topbar-brand">
+          <div className="topbar-paw-icon">🐾</div>
           <div>
-            <div className="brand-title">PawPause</div>
-            <div className="brand-sub">萌爪歇 · 宠物工坊</div>
+            <div className="topbar-title">PawPause 萌爪歇</div>
+            <div className="topbar-sub">番茄钟休息模式 · 桌面互动工坊</div>
           </div>
         </div>
 
-        <nav className="studio-nav">
+        <nav className="topbar-tabs" aria-label="工坊导航">
           <button
-            className={`nav-item ${tab === "library" ? "active" : ""}`}
+            className={`top-tab ${tab === "modes" ? "active" : ""}`}
+            onClick={() => setTab("modes")}
+          >
+            <Timer size={15} />
+            <span>休息模式与番茄钟</span>
+          </button>
+          <button
+            className={`top-tab ${tab === "library" ? "active" : ""}`}
             onClick={() => setTab("library")}
           >
-            <Layers size={18} />
+            <Layers size={15} />
             <span>宠物素材库</span>
           </button>
           <button
-            className={`nav-item ${tab === "cutout" ? "active" : ""}`}
+            className={`top-tab ${tab === "cutout" ? "active" : ""}`}
             onClick={() => setTab("cutout")}
           >
-            <Scissors size={18} />
-            <span>AI 抠图传宠</span>
-            <span className="nav-badge">AI</span>
-          </button>
-          <button
-            className={`nav-item ${tab === "pomodoro" ? "active" : ""}`}
-            onClick={() => setTab("pomodoro")}
-          >
-            <Timer size={18} />
-            <span>番茄钟与休息模式</span>
+            <Scissors size={15} />
+            <span>AI 抠图工坊</span>
+            <span className="tab-ai-dot">AI</span>
           </button>
         </nav>
 
-        <div className="sidebar-footer">
+        <div className="topbar-right">
           <button
-            className="btn-test-takeover"
-            onClick={handleTriggerPreviewBreak}
+            className="btn-glass-dark"
+            onClick={() => triggerPreviewMode(settings.breakModeId)}
           >
-            <Zap size={16} />
-            <span>立即试玩巨宠霸屏</span>
+            <Zap size={14} />
+            <span>立即试玩当前模式</span>
           </button>
-          <p className="shortcut-note">全局老板键：Ctrl + Alt + H</p>
           {onCloseEmbedded && (
-            <button className="btn-outline full" onClick={onCloseEmbedded}>
-              返回桌面宠物视图
+            <button className="btn-glass-light" onClick={onCloseEmbedded}>
+              返回桌宠
             </button>
           )}
         </div>
-      </aside>
+      </header>
 
-      <main className="studio-main">
-        {toast && <div className="studio-toast">{toast}</div>}
+      {toast && <div className="studio-toast">{toast}</div>}
 
+      <main className="glass-studio-body">
+        {/* TAB 1: IMAGE-5 STYLE DUAL BREAK MODES + POMODORO */}
+        {tab === "modes" && (
+          <div className="studio-container">
+            <section className="hero-modes-split">
+              {/* Mode 1 Card (Left side of Image 5) */}
+              <div
+                className={`showcase-mode-card mode1-card ${
+                  settings.breakModeId === "giant-takeover" ? "is-selected" : ""
+                }`}
+                onClick={() => updateSettings({ breakModeId: "giant-takeover" })}
+              >
+                <div className="showcase-pill-top">Mode 1 · 巨宠霸屏</div>
+                <div className="showcase-visual-m1">
+                  <div className="mini-stat-badge">
+                    <span>已休息</span>
+                    <strong>00:02</strong>
+                  </div>
+                  <img
+                    src={
+                      activePet.takeoverImageUrl ||
+                      activePet.imageDataUrl ||
+                      orangeCatPreview.takeoverImageUrl
+                    }
+                    alt="巨宠霸屏预览"
+                    className="showcase-pet-img"
+                  />
+                  <div className="mini-overlay-hud">
+                    <div className="mini-clock">04:58</div>
+                    <div className="mini-heart-bar">
+                      <Heart size={12} className="heart-filled" />
+                      <div className="mini-heart-track">
+                        <div className="mini-heart-fill" />
+                      </div>
+                    </div>
+                    <span className="mini-heart-text">摸头安抚解锁 72%</span>
+                  </div>
+                </div>
+                <div className="showcase-card-footer">
+                  <div>
+                    <div className="mode-title-row">
+                      <strong>巨宠霸屏 / 贴脸撒娇</strong>
+                      {settings.breakModeId === "giant-takeover" && (
+                        <span className="selected-badge">
+                          <Check size={12} /> 当前启用
+                        </span>
+                      )}
+                    </div>
+                    <p>宠物突然变大贴满磨砂屏幕，拍出肉垫爪印，摸头充能后放行。</p>
+                  </div>
+                  <button
+                    className="btn-amber-pill"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      updateSettings({ breakModeId: "giant-takeover" });
+                      triggerPreviewMode("giant-takeover");
+                    }}
+                  >
+                    <Zap size={14} /> 试玩模式 1
+                  </button>
+                </div>
+              </div>
+
+              {/* Mode 2 Card (Right side of Image 5) */}
+              <div
+                className={`showcase-mode-card mode2-card ${
+                  settings.breakModeId === "mischief-grab" ? "is-selected" : ""
+                }`}
+                onClick={() => updateSettings({ breakModeId: "mischief-grab" })}
+              >
+                <div className="showcase-pill-top">Mode 2 · 捣蛋抢鼠标</div>
+                <div className="showcase-visual-m2">
+                  <div className="mini-dark-alert">鼠标已被大鹅叼走 💢</div>
+                  <div className="mini-sticky s-yellow">别卷了<br />喝口水 💧</div>
+                  <div className="mini-sticky s-coral">颈椎 ⚠️<br />警告</div>
+                  <div className="mini-sticky s-blue">该休息啦！</div>
+                  <img
+                    src={goosePreview.imageDataUrl}
+                    alt="捣蛋抢鼠标预览"
+                    className="showcase-goose-img"
+                  />
+                  <div className="mini-esc-pill">按 Esc 退出 (04:58)</div>
+                </div>
+                <div className="showcase-card-footer">
+                  <div>
+                    <div className="mode-title-row">
+                      <strong>捣蛋抢鼠标 + 魔性便签</strong>
+                      {settings.breakModeId === "mischief-grab" && (
+                        <span className="selected-badge">
+                          <Check size={12} /> 当前启用
+                        </span>
+                      )}
+                    </div>
+                    <p>宠物冲出桌面追着鼠标捣蛋，贴出可拍飞的护肝便签，按 Esc 秒退。</p>
+                  </div>
+                  <button
+                    className="btn-amber-pill"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      updateSettings({ breakModeId: "mischief-grab" });
+                      triggerPreviewMode("mischief-grab");
+                    }}
+                  >
+                    <Zap size={14} /> 试玩模式 2
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            {/* Pomodoro Rhythm & Unlock Settings Glass Panel */}
+            <section className="frosted-panel">
+              <div className="panel-head-row">
+                <div>
+                  <h3>⏱️ 番茄钟节律与互动设置</h3>
+                  <p>当前陪伴桌面宠物：<strong>{activePet.name}</strong> · 全局老板键 <code>Ctrl + Alt + H</code></p>
+                </div>
+                <div className="preset-pills">
+                  {POMODORO_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      className={`preset-pill-btn ${
+                        settings.presetId === preset.id ? "active" : ""
+                      }`}
+                      onClick={() =>
+                        updateSettings({
+                          presetId: preset.id,
+                          ...preset.config,
+                        })
+                      }
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="settings-four-grid">
+                <label className="glass-field">
+                  <span>专注时长（秒）</span>
+                  <input
+                    type="number"
+                    min={5}
+                    max={10800}
+                    value={settings.focusSeconds}
+                    onChange={(e) =>
+                      updateSettings({
+                        presetId: "custom",
+                        focusSeconds: Math.max(5, Number(e.target.value) || 25),
+                      })
+                    }
+                  />
+                </label>
+                <label className="glass-field">
+                  <span>蓄力预警（秒）</span>
+                  <input
+                    type="number"
+                    min={2}
+                    max={300}
+                    value={settings.warnSeconds}
+                    onChange={(e) =>
+                      updateSettings({
+                        presetId: "custom",
+                        warnSeconds: Math.max(2, Number(e.target.value) || 3),
+                      })
+                    }
+                  />
+                </label>
+                <label className="glass-field">
+                  <span>休息时长（秒）</span>
+                  <input
+                    type="number"
+                    min={5}
+                    max={3600}
+                    value={settings.breakSeconds}
+                    onChange={(e) =>
+                      updateSettings({
+                        presetId: "custom",
+                        breakSeconds: Math.max(5, Number(e.target.value) || 10),
+                      })
+                    }
+                  />
+                </label>
+                <label className="glass-field">
+                  <span>桌宠尺寸缩放（{Math.round(settings.petScale * 100)}%）</span>
+                  <input
+                    type="range"
+                    min={0.75}
+                    max={1.3}
+                    step={0.05}
+                    value={settings.petScale}
+                    onChange={(e) =>
+                      updateSettings({ petScale: Number(e.target.value) })
+                    }
+                  />
+                </label>
+              </div>
+
+              <div className="unlock-switch-row">
+                <span className="unlock-label">模式 1 解锁方式：</span>
+                {(
+                  [
+                    { id: "petting" as BreakUnlockStyle, label: "摸头充能解锁（推荐）" },
+                    { id: "gentle" as BreakUnlockStyle, label: "温柔呼吸倒计时" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    className={`preset-pill-btn ${
+                      settings.unlockStyle === opt.id ? "active" : ""
+                    }`}
+                    onClick={() => updateSettings({ unlockStyle: opt.id })}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="mode-meta-strip">
+                {breakModes.map((m) => (
+                  <span key={m.id} className="meta-chip">
+                    {m.badge} {m.name}（已上线）
+                  </span>
+                ))}
+              </div>
+            </section>
+          </div>
+        )}
+
+        {/* TAB 2: PET LIBRARY */}
         {tab === "library" && (
-          <div className="studio-page">
-            <header className="page-header">
+          <div className="studio-container">
+            <div className="section-banner">
               <div>
-                <h1>宠物素材库</h1>
-                <p>点击任意宠物即可立刻召唤到桌面陪伴你，或前往「AI 抠图传宠」导入自家主子。</p>
+                <h2>宠物素材库</h2>
+                <p>精选 4 只高精插画桌宠，或前往「AI 抠图工坊」把自家主子实拍图一键抠成透明桌宠。</p>
               </div>
               <button
-                className="btn-primary-amber"
+                className="btn-amber-pill"
                 onClick={() => setTab("cutout")}
               >
-                <ImagePlus size={16} />
-                <span>上传我的宠物</span>
+                <ImagePlus size={15} /> 上传自己的宠物
               </button>
-            </header>
+            </div>
 
-            <div className="library-grid">
+            <div className="glass-library-grid">
               {allPets.map((pet) => {
                 const active = pet.id === activePetId;
                 return (
                   <div
                     key={pet.id}
-                    className={`library-card ${active ? "is-active" : ""}`}
+                    className={`glass-pet-card ${active ? "is-active" : ""}`}
                     onClick={() => handleSelectPet(pet.id)}
                   >
-                    <div className="library-card-preview">
+                    <div className="glass-pet-stage">
                       <PetCanvas
                         pet={pet}
                         phase="idle"
                         escalationLevel={0}
-                        size={128}
+                        size={144}
                       />
                       {active && (
-                        <span className="active-chip">
-                          <Check size={12} /> 正在桌面陪伴
+                        <span className="selected-badge floating">
+                          <Check size={12} /> 桌面陪伴中
                         </span>
                       )}
                     </div>
-                    <div className="library-card-body">
-                      <div className="library-card-row">
+                    <div className="glass-pet-info">
+                      <div className="mode-title-row">
                         <strong>{pet.name}</strong>
-                        <span className="soft-tag">
-                          {pet.source === "builtin" ? "官方原创" : "AI 抠图"}
+                        <span className="soft-pill">
+                          {pet.source === "builtin" ? "官方插画" : "AI 抠图"}
                         </span>
                       </div>
-                      <p className="card-desc">{pet.personality}</p>
-                      <p className="card-quote">“{pet.catchphrase}”</p>
+                      <p className="pet-persona">{pet.personality}</p>
+                      <p className="pet-quote">“{pet.catchphrase}”</p>
                     </div>
                     {pet.source === "custom" && (
                       <button
-                        className="card-delete"
-                        title="删除此宠物"
+                        className="card-delete-btn"
+                        title="删除自定义宠物"
                         onClick={(e) => {
                           e.stopPropagation();
                           handleDeleteCustomPet(pet.id);
@@ -541,107 +768,150 @@ export function StudioView({
           </div>
         )}
 
+        {/* TAB 3: 3-COLUMN AI PET CUTOUT WORKBENCH */}
         {tab === "cutout" && (
-          <div className="studio-page">
-            <header className="page-header">
+          <div className="studio-container">
+            <div className="section-banner">
               <div>
-                <h1>AI 宠物抠图工坊</h1>
+                <h2>AI 宠物抠图工坊</h2>
                 <p>
-                  上传自家猫狗照片，本地神经网络自动识别宠物轮廓、剔除沙发/地板等杂乱背景，并支持画笔精修与自动裁切。
+                  上传实拍宠物照，本地神经网络自动剥离沙发/地板等杂乱背景，只留下宠物主体，支持橡皮擦与还原画笔精修。
                 </p>
               </div>
               {sourceFile && (
-                <label className="btn-outline file-btn">
+                <label className="btn-glass-light file-label">
                   <input
                     type="file"
                     accept="image/png,image/jpeg,image/webp,image/gif"
                     onChange={handleFileInput}
                   />
-                  <ImagePlus size={15} />
-                  <span>换一张照片</span>
+                  <ImagePlus size={15} /> 换一张照片
                 </label>
               )}
-            </header>
+            </div>
 
             {!sourceFile ? (
               <div
-                className="drop-zone"
+                className="glass-drop-zone"
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={handleDropFile}
               >
-                <div className="drop-icon">
-                  <Sparkles size={34} />
+                <div className="drop-badge-circle">
+                  <Sparkles size={32} />
                 </div>
-                <h3>拖入宠物照片，或点击选择文件</h3>
+                <h3>拖入自家宠物照片，AI 自动扣出透明桌宠</h3>
                 <p>
-                  支持 JPG / PNG / WebP，AI 将自动把背景剥离，只留下你的宠物主体作为透明桌宠
+                  支持 JPG / PNG / WebP · 全程本地运行不上传云端 · 自动紧致裁切多余空白
                 </p>
-                <label className="btn-primary-amber file-btn">
+                <label className="btn-amber-pill file-label">
                   <input
                     type="file"
                     accept="image/png,image/jpeg,image/webp,image/gif"
                     onChange={handleFileInput}
                   />
-                  <ImagePlus size={16} />
-                  <span>选择宠物照片</span>
+                  <ImagePlus size={15} /> 选择宠物照片
                 </label>
                 {cutoutError && <p className="inline-error">{cutoutError}</p>}
               </div>
             ) : (
-              <div className="cutout-workspace">
-                <div className="cutout-canvas-col">
-                  <div className="editor-toolbar">
-                    <div className="tool-group">
-                      <button
-                        className={`tool-btn ${brushMode === "erase" ? "active" : ""}`}
-                        onClick={() => setBrushMode("erase")}
-                        title="擦除多余背景杂物"
-                      >
-                        <Eraser size={15} />
-                        <span>橡皮擦</span>
-                      </button>
-                      <button
-                        className={`tool-btn ${brushMode === "restore" ? "active" : ""}`}
-                        onClick={() => setBrushMode("restore")}
-                        title="涂回被误抠的毛发/耳朵"
-                      >
-                        <Paintbrush size={15} />
-                        <span>还原笔</span>
-                      </button>
-                      <label className="brush-slider">
-                        <span>笔刷 {brushSize}px</span>
+              <div className="three-col-cutout">
+                {/* Col 1: Source Photo */}
+                <div className="cutout-col-card">
+                  <div className="col-title">1. 原图参考</div>
+                  <div className="source-photo-box">
+                    {sourcePreviewUrl && (
+                      <img src={sourcePreviewUrl} alt="上传原图" />
+                    )}
+                  </div>
+                  <div className="source-meta">
+                    <strong>{sourceFile.name}</strong>
+                    <span className="detected-pill">
+                      {cutoutModeUsed === "ai"
+                        ? "✓ AI 已识别宠物主体"
+                        : cutoutModeUsed === "floodfill"
+                          ? "离线边缘去背"
+                          : "识别处理中..."}
+                    </span>
+                  </div>
+                  <div className="engine-actions-col">
+                    <button
+                      className="btn-glass-light full"
+                      disabled={cutoutBusy}
+                      onClick={() => {
+                        if (sourceFile && originalCanvasRef.current) {
+                          void runAICutout(sourceFile, originalCanvasRef.current);
+                        }
+                      }}
+                    >
+                      <Wand2 size={14} /> 重新 AI 一键抠图
+                    </button>
+                    <button
+                      className="btn-glass-light full"
+                      disabled={cutoutBusy}
+                      onClick={() => runFloodFillCutout(floodTolerance)}
+                    >
+                      <Sliders size={14} /> 离线纯色去背
+                    </button>
+                    {cutoutModeUsed === "floodfill" && (
+                      <label className="glass-field">
+                        <span>去背容差：{floodTolerance}</span>
                         <input
                           type="range"
-                          min={8}
-                          max={72}
-                          value={brushSize}
-                          onChange={(e) => setBrushSize(Number(e.target.value))}
+                          min={10}
+                          max={100}
+                          value={floodTolerance}
+                          onChange={(e) =>
+                            runFloodFillCutout(Number(e.target.value))
+                          }
                         />
                       </label>
-                    </div>
+                    )}
+                  </div>
+                </div>
 
-                    <div className="tool-group">
-                      <button
-                        className="tool-btn"
-                        disabled={undoCount === 0}
-                        onClick={handleUndo}
-                      >
-                        <RotateCcw size={14} />
-                        <span>撤销</span>
-                      </button>
-                      <button
-                        className={`tool-btn ${comparingOriginal ? "active" : ""}`}
-                        onPointerDown={() => setComparingOriginal(true)}
-                        onPointerUp={() => setComparingOriginal(false)}
-                        onPointerLeave={() => setComparingOriginal(false)}
-                      >
-                        <Eye size={14} />
-                        <span>按住看原图</span>
-                      </button>
-                    </div>
+                {/* Col 2: AI Cutout & Refinement Canvas */}
+                <div className="cutout-col-card center-col">
+                  <div className="editor-glass-toolbar">
+                    <button
+                      className={`tool-chip ${brushMode === "erase" ? "active" : ""}`}
+                      onClick={() => setBrushMode("erase")}
+                    >
+                      <Eraser size={14} /> 橡皮擦
+                    </button>
+                    <button
+                      className={`tool-chip ${brushMode === "restore" ? "active" : ""}`}
+                      onClick={() => setBrushMode("restore")}
+                    >
+                      <Paintbrush size={14} /> 还原笔
+                    </button>
+                    <label className="brush-mini">
+                      <span>{brushSize}px</span>
+                      <input
+                        type="range"
+                        min={8}
+                        max={72}
+                        value={brushSize}
+                        onChange={(e) => setBrushSize(Number(e.target.value))}
+                      />
+                    </label>
+                    <button
+                      className="tool-chip"
+                      disabled={undoCount === 0}
+                      onClick={handleUndo}
+                    >
+                      <RotateCcw size={14} /> 撤销
+                    </button>
+                    <button
+                      className={`tool-chip ${comparingOriginal ? "active" : ""}`}
+                      onPointerDown={() => setComparingOriginal(true)}
+                      onPointerUp={() => setComparingOriginal(false)}
+                      onPointerLeave={() => setComparingOriginal(false)}
+                    >
+                      <Eye size={14} /> 按住对比
+                    </button>
                   </div>
 
-                  <div className="checkerboard-stage">
+                  <div className="checkerboard-canvas-wrap">
                     <canvas
                       ref={displayCanvasRef}
                       className="editor-canvas"
@@ -661,273 +931,87 @@ export function StudioView({
                               style={{ width: `${cutoutProgress.percent}%` }}
                             />
                           </div>
-                          <span className="progress-num">
-                            {cutoutProgress.percent}%
-                          </span>
+                          <span>{cutoutProgress.percent}%</span>
                         </div>
                       </div>
                     )}
                   </div>
-
-                  <div className="cutout-engine-bar">
-                    <button
-                      className={`engine-pill ${cutoutModeUsed === "ai" ? "active" : ""}`}
-                      disabled={cutoutBusy}
-                      onClick={() => {
-                        if (sourceFile && originalCanvasRef.current) {
-                          void runAICutout(sourceFile, originalCanvasRef.current);
-                        }
-                      }}
-                    >
-                      <Wand2 size={14} />
-                      <span>重新 AI 智能抠图</span>
-                    </button>
-
-                    <div className="flood-fallback">
-                      <button
-                        className={`engine-pill ${cutoutModeUsed === "floodfill" ? "active" : ""}`}
-                        disabled={cutoutBusy}
-                        onClick={() => runFloodFillCutout(floodTolerance)}
-                      >
-                        <Sliders size={14} />
-                        <span>离线纯色去背</span>
-                      </button>
-                      {cutoutModeUsed === "floodfill" && (
-                        <input
-                          type="range"
-                          min={10}
-                          max={100}
-                          value={floodTolerance}
-                          onChange={(e) =>
-                            runFloodFillCutout(Number(e.target.value))
-                          }
-                          title="纯色去背容差"
-                        />
-                      )}
-                    </div>
-                  </div>
-
                   {cutoutError && <p className="inline-error">{cutoutError}</p>}
                 </div>
 
-                <div className="cutout-side-col">
-                  <div className="live-pet-box">
-                    <div className="live-pet-label">桌面活体效果预览（自动紧致裁切）</div>
+                {/* Col 3: Live Desktop Preview & Summon */}
+                <div className="cutout-col-card">
+                  <div className="col-title">3. 桌面活体预览</div>
+                  <div className="live-desk-preview">
                     {livePreviewUrl ? (
                       <PetCanvas
                         pet={livePreviewPet}
                         phase="idle"
                         escalationLevel={0}
-                        size={146}
+                        size={148}
                       />
                     ) : (
-                      <div className="live-placeholder">等待抠图完成…</div>
+                      <span className="muted-sm">等待抠图完成…</span>
                     )}
                   </div>
 
-                  <div className="form-card">
-                    <label className="studio-field">
-                      <span>宠物昵称</span>
-                      <input
-                        type="text"
-                        maxLength={16}
-                        value={petName}
-                        onChange={(e) => setPetName(e.target.value)}
-                      />
-                    </label>
+                  <label className="glass-field">
+                    <span>宠物昵称</span>
+                    <input
+                      type="text"
+                      maxLength={16}
+                      value={petName}
+                      onChange={(e) => setPetName(e.target.value)}
+                    />
+                  </label>
 
-                    <label className="studio-field">
-                      <span>到点霸屏台词</span>
-                      <input
-                        type="text"
-                        maxLength={40}
-                        value={catchphrase}
-                        onChange={(e) => setCatchphrase(e.target.value)}
-                      />
-                    </label>
+                  <label className="glass-field">
+                    <span>霸屏提醒寄语</span>
+                    <input
+                      type="text"
+                      maxLength={40}
+                      value={catchphrase}
+                      onChange={(e) => setCatchphrase(e.target.value)}
+                    />
+                  </label>
 
-                    <label className="toggle-line">
-                      <input
-                        type="checkbox"
-                        checked={stickerOutline}
-                        onChange={(e) => setStickerOutline(e.target.checked)}
-                      />
-                      <span>添加精致贴纸白边（桌面辨识度更高）</span>
-                    </label>
+                  <label className="toggle-line">
+                    <input
+                      type="checkbox"
+                      checked={stickerOutline}
+                      onChange={(e) => setStickerOutline(e.target.checked)}
+                    />
+                    <span>贴纸白边描边</span>
+                  </label>
 
-                    <button
-                      className="btn-primary-amber full"
-                      disabled={!livePreviewUrl || cutoutBusy}
-                      onClick={handleSaveCustomPet}
-                    >
-                      <Sparkles size={16} />
-                      <span>保存并召唤到桌面</span>
-                    </button>
-                  </div>
+                  {stickerOutline && (
+                    <div className="outline-seg">
+                      {[
+                        { label: "细", val: 4 },
+                        { label: "中", val: 7 },
+                        { label: "粗", val: 11 },
+                      ].map((item) => (
+                        <button
+                          key={item.val}
+                          className={`seg-btn ${outlineWidth === item.val ? "active" : ""}`}
+                          onClick={() => setOutlineWidth(item.val)}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <button
+                    className="btn-amber-pill full"
+                    disabled={!livePreviewUrl || cutoutBusy}
+                    onClick={handleSaveCustomPet}
+                  >
+                    <Sparkles size={15} /> 保存并召唤至桌面
+                  </button>
                 </div>
               </div>
             )}
-          </div>
-        )}
-
-        {tab === "pomodoro" && (
-          <div className="studio-page">
-            <header className="page-header">
-              <div>
-                <h1>番茄钟与休息模式</h1>
-                <p>所有修改会实时同步到桌面悬浮宠物，随时可一键试玩霸屏演出。</p>
-              </div>
-            </header>
-
-            <section className="settings-section">
-              <h3>快捷节律预设</h3>
-              <div className="preset-row">
-                {POMODORO_PRESETS.map((preset) => {
-                  const selected = settings.presetId === preset.id;
-                  return (
-                    <button
-                      key={preset.id}
-                      className={`preset-card ${selected ? "selected" : ""}`}
-                      onClick={() =>
-                        updateSettings({
-                          presetId: preset.id,
-                          ...preset.config,
-                        })
-                      }
-                    >
-                      <strong>{preset.label}</strong>
-                      <span>{preset.description}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="custom-time-grid">
-                <label className="studio-field">
-                  <span>专注时长（秒）</span>
-                  <input
-                    type="number"
-                    min={5}
-                    max={10800}
-                    value={settings.focusSeconds}
-                    onChange={(e) =>
-                      updateSettings({
-                        presetId: "custom",
-                        focusSeconds: Math.max(5, Number(e.target.value) || 25),
-                      })
-                    }
-                  />
-                </label>
-                <label className="studio-field">
-                  <span>蓄力预告（秒）</span>
-                  <input
-                    type="number"
-                    min={2}
-                    max={300}
-                    value={settings.warnSeconds}
-                    onChange={(e) =>
-                      updateSettings({
-                        presetId: "custom",
-                        warnSeconds: Math.max(2, Number(e.target.value) || 3),
-                      })
-                    }
-                  />
-                </label>
-                <label className="studio-field">
-                  <span>休息霸屏时长（秒）</span>
-                  <input
-                    type="number"
-                    min={5}
-                    max={3600}
-                    value={settings.breakSeconds}
-                    onChange={(e) =>
-                      updateSettings({
-                        presetId: "custom",
-                        breakSeconds: Math.max(5, Number(e.target.value) || 10),
-                      })
-                    }
-                  />
-                </label>
-                <label className="studio-field">
-                  <span>宠物尺寸缩放（{Math.round(settings.petScale * 100)}%）</span>
-                  <input
-                    type="range"
-                    min={0.75}
-                    max={1.3}
-                    step={0.05}
-                    value={settings.petScale}
-                    onChange={(e) =>
-                      updateSettings({ petScale: Number(e.target.value) })
-                    }
-                  />
-                </label>
-              </div>
-            </section>
-
-            <section className="settings-section">
-              <h3>休息模式矩阵（V1 按顺序开放 2 大模式）</h3>
-              <div className="mode-grid">
-                {breakModes.map((mode) => {
-                  const selected = settings.breakModeId === mode.id;
-                  return (
-                    <div
-                      key={mode.id}
-                      className={`mode-card ${selected ? "selected" : ""} ${
-                        mode.availableInCurrentBuild ? "" : "locked"
-                      }`}
-                      onClick={() => {
-                        if (mode.availableInCurrentBuild) {
-                          updateSettings({ breakModeId: mode.id });
-                        }
-                      }}
-                    >
-                      <div className="mode-card-head">
-                        <strong>{mode.name}</strong>
-                        <span className="soft-tag">
-                          {mode.availableInCurrentBuild
-                            ? "已启用"
-                            : `排期 ${mode.milestone}`}
-                        </span>
-                      </div>
-                      <p>{mode.tagline}</p>
-                    </div>
-                  );
-                })}
-              </div>
-            </section>
-
-            <section className="settings-section">
-              <h3>模式 1「巨宠霸屏」解锁交互</h3>
-              <div className="unlock-row">
-                {(
-                  [
-                    {
-                      id: "petting" as BreakUnlockStyle,
-                      title: "摸头充电解锁（推荐）",
-                      desc: "霸屏时用鼠标来回抚摸宠物头顶积满爱心条，或等倒计时结束自动放行",
-                    },
-                    {
-                      id: "gentle" as BreakUnlockStyle,
-                      title: "温柔呼吸倒计时",
-                      desc: "显示呼吸引导光环与倒计时，可随时点击「我已起身休息，结束霸屏」退场",
-                    },
-                  ] as const
-                ).map((item) => (
-                  <button
-                    key={item.id}
-                    className={`preset-card ${
-                      settings.unlockStyle === item.id ? "selected" : ""
-                    }`}
-                    onClick={() => updateSettings({ unlockStyle: item.id })}
-                  >
-                    <strong className="inline-icon-title">
-                      <Heart size={15} /> {item.title}
-                    </strong>
-                    <span>{item.desc}</span>
-                  </button>
-                ))}
-              </div>
-            </section>
           </div>
         )}
       </main>

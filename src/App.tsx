@@ -7,6 +7,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { GiantTakeoverOverlay } from "./components/GiantTakeoverOverlay";
+import { MischiefBreakOverlay } from "./components/MischiefBreakOverlay";
 import { PetCanvas } from "./components/PetCanvas";
 import { StudioView } from "./components/StudioView";
 import { loadAppSettings, type AppSettings } from "./core/appSettings";
@@ -20,6 +21,7 @@ import {
 import {
   PomodoroEngine,
   formatTime,
+  type BreakModeId,
   type PomodoroSnapshot,
 } from "./core/pomodoroEngine";
 import {
@@ -32,24 +34,6 @@ import {
 } from "./core/tauriBridge";
 
 export function App() {
-  const [hash, setHash] = useState<string>(() =>
-    typeof window !== "undefined" ? window.location.hash : ""
-  );
-
-  useEffect(() => {
-    const onHashChange = () => setHash(window.location.hash);
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
-  }, []);
-
-  if (hash === "#studio") {
-    return <StudioView />;
-  }
-
-  return <DesktopPetApp />;
-}
-
-function DesktopPetApp() {
   const [customPets, setCustomPets] = useState<PetProfile[]>(() =>
     loadCustomPets()
   );
@@ -123,24 +107,30 @@ function DesktopPetApp() {
     }
   }, []);
 
-  const triggerInstantBreakPreview = useCallback(() => {
-    const engine = engineRef.current;
-    if (!engine) return;
-    setEmbeddedStudioOpen(false);
-    // Drive the real state machine straight into break phase
-    engine.reset();
-    engine.updateConfig({
-      focusSeconds: 5,
-      warnSeconds: 2,
-      breakSeconds: Math.max(15, settings.breakSeconds),
-      snoozeSeconds: Math.min(30, settings.snoozeSeconds),
-    });
-    engine.startFocus();
-    const breakSnap = engine.tick(5);
-    setSnapshot(breakSnap);
-    // Restore user's configured focusSeconds for next cycle
-    engine.updateConfig({ focusSeconds: settings.focusSeconds });
-  }, [settings]);
+  const triggerInstantBreakPreview = useCallback(
+    (overrideModeId?: BreakModeId) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      const latestSettings = loadAppSettings();
+      const targetMode = overrideModeId || latestSettings.breakModeId;
+      setSettings({ ...latestSettings, breakModeId: targetMode });
+      setEmbeddedStudioOpen(false);
+
+      engine.reset();
+      engine.updateConfig({
+        focusSeconds: 5,
+        warnSeconds: 2,
+        breakSeconds: Math.max(20, latestSettings.breakSeconds),
+        snoozeSeconds: Math.min(30, latestSettings.snoozeSeconds),
+        breakModeId: targetMode,
+      });
+      engine.startFocus();
+      const breakSnap = engine.tick(5);
+      setSnapshot(breakSnap);
+      engine.updateConfig({ focusSeconds: latestSettings.focusSeconds });
+    },
+    []
+  );
 
   // 1-second deterministic Pomodoro loop
   useEffect(() => {
@@ -157,7 +147,7 @@ function DesktopPetApp() {
     void setDesktopWindowMode(isTakeover ? "takeover" : "compact");
   }, [snapshot.phase]);
 
-  // Listen to native events from Tauri backend & studio window
+  // Listen to native Tauri events + cross-window storage sync
   useEffect(() => {
     let cleanup = () => {};
     void subscribeNativeEvents({
@@ -179,8 +169,8 @@ function DesktopPetApp() {
       onStateSync: () => {
         syncFromStorage();
       },
-      onTriggerBreakPreview: () => {
-        triggerInstantBreakPreview();
+      onTriggerBreakPreview: (modeId) => {
+        triggerInstantBreakPreview(modeId || undefined);
       },
     }).then((fn) => {
       cleanup = fn;
@@ -292,17 +282,17 @@ function DesktopPetApp() {
         );
 
   const basePetSize = Math.round(
-    (snapshot.phase === "snooze" ? 196 : 168) * settings.petScale
+    (snapshot.phase === "snooze" ? 200 : 176) * settings.petScale
   );
 
-  // Browser preview embedded studio mode
+  // Browser-only embedded Studio fallback when not inside Tauri dual-window runtime
   if (embeddedStudioOpen && !isTauriRuntime()) {
     return (
       <div className="embedded-studio-frame">
         <StudioView
           onCloseEmbedded={() => setEmbeddedStudioOpen(false)}
           onEmbeddedStateChange={syncFromStorage}
-          onEmbeddedBreakPreview={triggerInstantBreakPreview}
+          onEmbeddedBreakPreview={(modeId) => triggerInstantBreakPreview(modeId)}
         />
       </div>
     );
@@ -317,16 +307,27 @@ function DesktopPetApp() {
           🕶️ 已隐身 · 点击恢复
         </button>
       ) : isTakeover ? (
-        <GiantTakeoverOverlay
-          pet={activePet}
-          snapshot={snapshot}
-          promptText={breakPrompt}
-          unlockStyle={settings.unlockStyle}
-          canSnooze={engineRef.current?.canSnooze() ?? false}
-          onCompleteBreak={handleCompleteBreak}
-          onSnooze={handleSnooze}
-          onEmergencyEscape={handleEmergencyEscape}
-        />
+        snapshot.breakModeId === "mischief-grab" ? (
+          <MischiefBreakOverlay
+            pet={activePet}
+            snapshot={snapshot}
+            canSnooze={engineRef.current?.canSnooze() ?? false}
+            onCompleteBreak={handleCompleteBreak}
+            onSnooze={handleSnooze}
+            onEmergencyEscape={handleEmergencyEscape}
+          />
+        ) : (
+          <GiantTakeoverOverlay
+            pet={activePet}
+            snapshot={snapshot}
+            promptText={breakPrompt}
+            unlockStyle={settings.unlockStyle}
+            canSnooze={engineRef.current?.canSnooze() ?? false}
+            onCompleteBreak={handleCompleteBreak}
+            onSnooze={handleSnooze}
+            onEmergencyEscape={handleEmergencyEscape}
+          />
+        )
       ) : (
         <div
           className={`pet-floating-unit ${hovered ? "is-hovered" : ""}`}
@@ -345,7 +346,7 @@ function DesktopPetApp() {
               pet={activePet}
               phase={snapshot.phase}
               escalationLevel={snapshot.escalationLevel}
-              size={Math.min(220, basePetSize)}
+              size={Math.min(224, basePetSize)}
               draggable={isTauriRuntime()}
               onDragStart={() => {
                 void startWindowDragging();
@@ -354,7 +355,7 @@ function DesktopPetApp() {
             />
           </div>
 
-          {/* Whisper-thin status pill — NO clunky white form glued to desktop! */}
+          {/* Sleek frosted-glass hover pill */}
           <div
             className={`pet-dock-pill phase-${snapshot.phase} ${
               hovered || snapshot.phase !== "idle" ? "visible" : "subtle"
@@ -381,8 +382,8 @@ function DesktopPetApp() {
               </button>
               <button
                 className="dock-icon-btn"
-                onClick={triggerInstantBreakPreview}
-                title="立即试玩巨宠霸屏"
+                onClick={() => triggerInstantBreakPreview()}
+                title="立即试玩休息模式"
               >
                 <Zap size={13} />
               </button>

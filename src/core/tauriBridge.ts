@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import type { BreakModeId } from "./pomodoroEngine";
 
 export type DesktopWindowMode = "compact" | "takeover";
 
@@ -35,10 +36,10 @@ export async function notifyStateSync(reason: string): Promise<void> {
   }
 }
 
-export async function requestBreakPreview(): Promise<void> {
+export async function requestBreakPreview(modeId?: BreakModeId): Promise<void> {
   if (!isTauriRuntime()) return;
   try {
-    await invoke("request_break_preview");
+    await invoke("request_break_preview", { modeId: modeId ?? null });
   } catch (err) {
     console.warn("[PawPause] request_break_preview failed:", err);
   }
@@ -77,7 +78,7 @@ export async function subscribeNativeEvents(handlers: {
   onBossKey?: () => void;
   onEmergencyExitBreak?: () => void;
   onStateSync?: (reason: string) => void;
-  onTriggerBreakPreview?: () => void;
+  onTriggerBreakPreview?: (modeId: string) => void;
 }): Promise<() => void> {
   if (!isTauriRuntime()) {
     return () => {};
@@ -107,8 +108,8 @@ export async function subscribeNativeEvents(handlers: {
   }
   if (handlers.onTriggerBreakPreview) {
     unlisteners.push(
-      await listen("pawpause://trigger-break-preview", () => {
-        handlers.onTriggerBreakPreview?.();
+      await listen<string>("pawpause://trigger-break-preview", (event) => {
+        handlers.onTriggerBreakPreview?.(event.payload || "");
       })
     );
   }

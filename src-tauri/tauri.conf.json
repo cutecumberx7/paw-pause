@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "PawPause",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "identifier": "com.cutecumberx7.pawpause",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -14,15 +14,29 @@
       {
         "label": "main",
         "title": "PawPause 萌爪歇",
-        "url": "index.html#pet",
+        "url": "index.html",
         "width": 260,
-        "height": 290,
+        "height": 295,
         "resizable": false,
         "decorations": false,
         "transparent": true,
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "shadow": false
+      },
+      {
+        "label": "studio",
+        "title": "PawPause 萌爪歇 · 宠物工坊与设置",
+        "url": "studio.html",
+        "width": 1060,
+        "height": 720,
+        "minWidth": 820,
+        "minHeight": 580,
+        "resizable": true,
+        "decorations": true,
+        "transparent": false,
+        "center": true,
+        "visible": false
       }
     ],
     "security": {

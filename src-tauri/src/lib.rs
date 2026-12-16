@@ -3,7 +3,7 @@ use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, PhysicalPosition, State,
-    WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
@@ -50,7 +50,7 @@ pub fn compute_window_dimensions(
         }
         _ => WindowDimensions {
             width: 260,
-            height: 290,
+            height: 295,
         },
     }
 }
@@ -73,19 +73,20 @@ fn position_pet_bottom_right(window: &WebviewWindow) {
     }
 }
 
-/// Opens (or focuses) the dedicated spacious Studio & Settings window.
-fn open_or_focus_studio(app: &AppHandle) -> Result<(), String> {
+/// Shows the pre-created Studio window (instant, zero WebView2 COM deadlock on Windows).
+/// Falls back to async-safe creation if somehow missing.
+fn show_studio_window(app: &AppHandle) -> Result<(), String> {
     if let Some(existing) = app.get_webview_window("studio") {
-        let _ = existing.show();
         let _ = existing.unminimize();
+        let _ = existing.show();
         let _ = existing.set_focus();
         return Ok(());
     }
 
-    WebviewWindowBuilder::new(app, "studio", WebviewUrl::App("index.html#studio".into()))
+    WebviewWindowBuilder::new(app, "studio", WebviewUrl::App("studio.html".into()))
         .title("PawPause 萌爪歇 · 宠物工坊与设置")
-        .inner_size(980.0, 680.0)
-        .min_inner_size(780.0, 560.0)
+        .inner_size(1060.0, 720.0)
+        .min_inner_size(820.0, 580.0)
         .resizable(true)
         .decorations(true)
         .center()
@@ -95,9 +96,10 @@ fn open_or_focus_studio(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Async command avoids blocking Windows WebView2 main STA thread.
 #[tauri::command]
-fn open_studio_window(app: AppHandle) -> Result<(), String> {
-    open_or_focus_studio(&app)
+async fn open_studio_window(app: AppHandle) -> Result<(), String> {
+    show_studio_window(&app)
 }
 
 #[tauri::command]
@@ -107,12 +109,15 @@ fn notify_state_sync(app: AppHandle, reason: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn request_break_preview(app: AppHandle) -> Result<(), String> {
+fn request_break_preview(app: AppHandle, mode_id: Option<String>) -> Result<(), String> {
     if let Some(pet_win) = app.get_webview_window("main") {
         let _ = pet_win.show();
     }
-    app.emit("pawpause://trigger-break-preview", ())
-        .map_err(|e| format!("failed to emit break preview: {e}"))
+    app.emit(
+        "pawpause://trigger-break-preview",
+        mode_id.unwrap_or_default(),
+    )
+    .map_err(|e| format!("failed to emit break preview: {e}"))
 }
 
 #[tauri::command]
@@ -243,6 +248,15 @@ pub fn run() {
                 })
                 .build(),
         )
+        .on_window_event(|window, event| {
+            // Hide studio window on close instead of destroying it, keeping reopen instant & deadlock-free
+            if window.label() == "studio" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .setup(|app| {
             // Place desktop pet comfortably near bottom-right on startup
             if let Some(pet_win) = app.get_webview_window("main") {
@@ -259,8 +273,10 @@ pub fn run() {
             // System tray with full pet controls & emergency escape
             let studio_item =
                 MenuItem::with_id(app, "studio", "打开宠物工坊 / AI 抠图", true, None::<&str>)?;
-            let preview_item =
-                MenuItem::with_id(app, "preview_break", "立即试玩巨宠霸屏", true, None::<&str>)?;
+            let preview_m1_item =
+                MenuItem::with_id(app, "preview_m1", "试玩模式 1：巨宠霸屏", true, None::<&str>)?;
+            let preview_m2_item =
+                MenuItem::with_id(app, "preview_m2", "试玩模式 2：捣蛋抢鼠标", true, None::<&str>)?;
             let toggle_item =
                 MenuItem::with_id(app, "toggle", "显示 / 隐藏桌宠 (Ctrl+Alt+H)", true, None::<&str>)?;
             let exit_break_item =
@@ -271,7 +287,8 @@ pub fn run() {
                 app,
                 &[
                     &studio_item,
-                    &preview_item,
+                    &preview_m1_item,
+                    &preview_m2_item,
                     &toggle_item,
                     &exit_break_item,
                     &quit_item,
@@ -292,18 +309,24 @@ pub fn run() {
                         ..
                     } = event
                     {
-                        let _ = open_or_focus_studio(tray.app_handle());
+                        let _ = show_studio_window(tray.app_handle());
                     }
                 })
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "studio" => {
-                        let _ = open_or_focus_studio(app);
+                        let _ = show_studio_window(app);
                     }
-                    "preview_break" => {
+                    "preview_m1" => {
                         if let Some(win) = app.get_webview_window("main") {
                             let _ = win.show();
                         }
-                        let _ = app.emit("pawpause://trigger-break-preview", ());
+                        let _ = app.emit("pawpause://trigger-break-preview", "giant-takeover");
+                    }
+                    "preview_m2" => {
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                        }
+                        let _ = app.emit("pawpause://trigger-break-preview", "mischief-grab");
                     }
                     "toggle" => toggle_boss_key(app),
                     "exit_break" => {
@@ -343,7 +366,7 @@ mod tests {
     #[test]
     fn compact_mode_uses_fixed_pet_box() {
         let dims = compute_window_dimensions("compact", Some((1920, 1080)));
-        assert_eq!(dims, WindowDimensions { width: 260, height: 290 });
+        assert_eq!(dims, WindowDimensions { width: 260, height: 295 });
     }
 
     #[test]

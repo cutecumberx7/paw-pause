@@ -3,6 +3,7 @@ import type { BreakModeId } from "./pomodoroEngine";
 export interface BreakModePlugin {
   id: BreakModeId;
   name: string;
+  badge: string;
   tagline: string;
   milestone: "M1" | "M2" | "M3" | "M5";
   availableInCurrentBuild: boolean;
@@ -16,31 +17,33 @@ const BUILTIN_BREAK_MODES: BreakModePlugin[] = [
   {
     id: "giant-takeover",
     name: "巨宠霸屏",
-    tagline: "到点瞬间弹性变大霸占屏幕，贴脸催你去休息",
+    badge: "Mode 1",
+    tagline: "宠物突然膨胀贴在磨砂屏幕上，肉垫拍爪印，支持摸头充能解锁",
     milestone: "M2",
     availableInCurrentBuild: true,
     prompts: [
-      "停手！该起来伸个懒腰喝口水啦！",
-      "屏幕已被本大王征用，休息 5 分钟再战！",
-      "眼睛发干警告！快把视线移开屏幕～",
+      "猫咪霸屏休眠中 · 抚摸解压，先喝口水再战！",
+      "屏幕已被本大王征用，快起来伸个懒腰！",
+      "眼睛发干警告！远眺 20 秒让我歇会儿～",
     ],
     escalatedPrompts: [
-      "说好的再肝 5 分钟已经到了！这次绝不放过你！",
-      "死亡凝视已解除，现在立刻马上给我去休息！",
+      "说好的再肝一会儿已经到了！这次绝不放过你！",
+      "宽限到期！现在立刻马上给我起来活动一下！",
     ],
   },
   {
     id: "mischief-grab",
     name: "捣蛋抢鼠标",
-    tagline: "叼出魔性护肝便签并温和拉走鼠标（M3 完整上线）",
+    badge: "Mode 2",
+    tagline: "淘气大鹅/萌宠冲出桌面追着鼠标跑，并贴满「别卷了喝口水」等魔性便签",
     milestone: "M3",
-    availableInCurrentBuild: false,
+    availableInCurrentBuild: true,
     prompts: [
-      "鼠标归我了！快去接杯温水！",
-      "别点啦，颈椎正在发出求救信号！",
+      "鼠标已被叼走！快去接杯温水活动颈椎！",
+      "别点啦，颈椎正在发出红色警告！",
     ],
     escalatedPrompts: [
-      "还敢继续卷？便签贴满你的桌面！",
+      "还敢继续卷？便签贴满你的整个屏幕！",
     ],
   },
 ];
