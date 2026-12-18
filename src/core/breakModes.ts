@@ -1,78 +1,184 @@
-import type { BreakModeId } from "./pomodoroEngine";
+import type {
+  BreakExitReason,
+  BreakModeId,
+  PomodoroSnapshot,
+  SessionKind,
+} from "./pomodoroEngine";
 
-export interface BreakModePlugin {
-  id: BreakModeId;
-  name: string;
-  badge: string;
-  tagline: string;
-  milestone: "M1" | "M2" | "M3" | "M5";
-  availableInCurrentBuild: boolean;
-  /** Default catchphrases displayed when this break mode activates. */
-  prompts: string[];
-  /** Escalated catchphrases shown after user snoozed ("5 more minutes"). */
-  escalatedPrompts: string[];
+export interface BreakModeMetadata {
+  readonly id: BreakModeId;
+  readonly name: string;
+  readonly tagline: string;
+  readonly milestone: "M1" | "M2" | "M3";
+  readonly availableInCurrentBuild: boolean;
+  readonly prompts: readonly string[];
+  readonly escalatedPrompts: readonly string[];
 }
 
-const BUILTIN_BREAK_MODES: BreakModePlugin[] = [
-  {
+export interface BreakModeEnterContext {
+  readonly runId: number;
+  readonly entryId: number;
+  readonly kind: SessionKind;
+  readonly escalated: boolean;
+  readonly remainingSeconds: number;
+}
+
+export type BreakModeInteraction =
+  | { type: "pet_tap" }
+  | { type: "snooze" }
+  | { type: "finish" }
+  | { type: "emergency" };
+
+export type BreakModeIntent =
+  | { type: "pet_smile" }
+  | { type: "request_snooze" }
+  | { type: "request_finish" }
+  | { type: "request_emergency" }
+  | { type: "none" };
+
+export interface BreakModePlugin extends BreakModeMetadata {
+  onEnter(context: BreakModeEnterContext): { promptText: string };
+  onTick(snapshot: PomodoroSnapshot): void;
+  onInteract(action: BreakModeInteraction): BreakModeIntent;
+  onExit(reason: BreakExitReason): void;
+}
+
+export interface BreakModeState {
+  activeEntryId: number | null;
+  activeRunId: number | null;
+  promptText: string;
+  tickCount: number;
+}
+
+function createGiantTakeoverPlugin(): BreakModePlugin {
+  const metadata: BreakModeMetadata = {
     id: "giant-takeover",
     name: "巨宠霸屏",
-    badge: "Mode 1",
-    tagline: "宠物突然膨胀贴在磨砂屏幕上，肉垫拍爪印，支持摸头充能解锁",
-    milestone: "M2",
+    tagline: "到点时桌宠从角落扑到眼前，提醒你起身喝水、远眺放松",
+    milestone: "M1",
     availableInCurrentBuild: true,
     prompts: [
-      "猫咪霸屏休眠中 · 抚摸解压，先喝口水再战！",
-      "屏幕已被本大王征用，快起来伸个懒腰！",
-      "眼睛发干警告！远眺 20 秒让我歇会儿～",
+      "到点啦，先歇一会儿喝口水～",
+      "代码写不完的，抬头远眺 20 秒吧！",
+      "屏幕暂时归我保管，伸个懒腰再战～",
     ],
     escalatedPrompts: [
-      "说好的再肝一会儿已经到了！这次绝不放过你！",
-      "宽限到期！现在立刻马上给我起来活动一下！",
+      "说好了，这次要歇一会儿",
+      "宽限时间到，这次真的要休息啦！",
     ],
-  },
-  {
+  };
+
+  let activeRunId: number | null = null;
+  let activeEntryId: number | null = null;
+
+  return {
+    ...metadata,
+    onEnter(context) {
+      activeRunId = context.runId;
+      activeEntryId = context.entryId;
+      const pool = context.escalated
+        ? metadata.escalatedPrompts
+        : metadata.prompts;
+      const promptText =
+        context.escalated
+          ? pool[0]
+          : pool[Math.abs(context.runId + context.entryId - 1) % pool.length];
+      return { promptText };
+    },
+    onTick(_snapshot) {
+      // Driven strictly by SessionController on whole-second updates; never spawns timers.
+    },
+    onInteract(action) {
+      if (activeRunId === null || activeEntryId === null) {
+        return { type: "none" };
+      }
+      switch (action.type) {
+        case "pet_tap":
+          return { type: "pet_smile" };
+        case "snooze":
+          return { type: "request_snooze" };
+        case "finish":
+          return { type: "request_finish" };
+        case "emergency":
+          return { type: "request_emergency" };
+      }
+    },
+    onExit(_reason) {
+      activeRunId = null;
+      activeEntryId = null;
+    },
+  };
+}
+
+function createUnavailableMischiefPlaceholder(): BreakModePlugin {
+  const metadata: BreakModeMetadata = {
     id: "mischief-grab",
     name: "捣蛋抢鼠标",
-    badge: "Mode 2",
-    tagline: "淘气大鹅/萌宠冲出桌面追着鼠标跑，并贴满「别卷了喝口水」等魔性便签",
+    tagline: "计划于 M3 开放：叼出护肝便签并温和引导指针前往休息区",
     milestone: "M3",
-    availableInCurrentBuild: true,
-    prompts: [
-      "鼠标已被叼走！快去接杯温水活动颈椎！",
-      "别点啦，颈椎正在发出红色警告！",
-    ],
-    escalatedPrompts: [
-      "还敢继续卷？便签贴满你的整个屏幕！",
-    ],
-  },
-];
+    availableInCurrentBuild: false,
+    prompts: [],
+    escalatedPrompts: [],
+  };
+
+  return {
+    ...metadata,
+    onEnter() {
+      return { promptText: "" };
+    },
+    onTick() {},
+    onInteract() {
+      return { type: "none" };
+    },
+    onExit() {},
+  };
+}
 
 export class BreakModeRegistry {
-  private plugins = new Map<BreakModeId, BreakModePlugin>();
+  private readonly plugins: ReadonlyMap<BreakModeId, BreakModePlugin>;
 
-  constructor() {
-    for (const plugin of BUILTIN_BREAK_MODES) {
-      this.plugins.set(plugin.id, plugin);
-    }
-  }
-
-  public register(plugin: BreakModePlugin): void {
-    this.plugins.set(plugin.id, plugin);
+  constructor(customPlugins?: BreakModePlugin[]) {
+    const list = customPlugins ?? [
+      createGiantTakeoverPlugin(),
+      createUnavailableMischiefPlaceholder(),
+    ];
+    this.plugins = new Map(list.map((p) => [p.id, p]));
   }
 
   public get(id: BreakModeId): BreakModePlugin | undefined {
     return this.plugins.get(id);
   }
 
-  public list(): BreakModePlugin[] {
-    return Array.from(this.plugins.values());
+  public list(): BreakModeMetadata[] {
+    return Array.from(this.plugins.values()).map((p) => ({
+      id: p.id,
+      name: p.name,
+      tagline: p.tagline,
+      milestone: p.milestone,
+      availableInCurrentBuild: p.availableInCurrentBuild,
+      prompts: p.prompts,
+      escalatedPrompts: p.escalatedPrompts,
+    }));
+  }
+
+  public isAvailable(id: BreakModeId): boolean {
+    return this.plugins.get(id)?.availableInCurrentBuild === true;
+  }
+
+  public resolveAvailable(id: unknown): BreakModeId {
+    if (id === "giant-takeover" && this.isAvailable("giant-takeover")) {
+      return "giant-takeover";
+    }
+    return "giant-takeover";
   }
 
   public pickPrompt(id: BreakModeId, escalated: boolean, seed = 0): string {
-    const mode = this.plugins.get(id) ?? BUILTIN_BREAK_MODES[0];
+    const mode =
+      this.plugins.get(id) ?? this.plugins.get("giant-takeover")!;
     const pool = escalated ? mode.escalatedPrompts : mode.prompts;
-    if (pool.length === 0) return "到时间啦，休息一下吧！";
+    if (pool.length === 0) {
+      return escalated ? "说好了，这次要歇一会儿" : "到点啦，先歇一会儿喝口水～";
+    }
     return pool[Math.abs(seed) % pool.length];
   }
 }

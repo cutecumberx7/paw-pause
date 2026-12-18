@@ -1,122 +1,271 @@
 import { invoke } from "@tauri-apps/api/core";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { BreakModeId } from "./pomodoroEngine";
-
-export type DesktopWindowMode = "compact" | "takeover";
+import {
+  NATIVE_EVENTS,
+  type BridgeResult,
+  type ProfileChangedMessage,
+  type SessionRequest,
+  type SessionStateMessage,
+  type ShellState,
+  type StudioVisibilityMessage,
+  type WindowModeRequest,
+} from "./protocol";
+import {
+  createBrowserShellBridge,
+  type SessionWindowBridge,
+} from "./sessionController";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
-export async function openStudioWindow(): Promise<void> {
-  if (!isTauriRuntime()) return;
+async function safeInvoke<T>(
+  command: string,
+  args?: Record<string, unknown>
+): Promise<BridgeResult<T>> {
   try {
-    await invoke("open_studio_window");
+    const value = await invoke<T>(command, args);
+    return { ok: true, value };
   } catch (err) {
-    console.warn("[PawPause] open_studio_window failed:", err);
+    const message = err instanceof Error ? err.message : String(err);
+    const code = message.includes("stale_revision")
+      ? "stale_revision"
+      : undefined;
+    return { ok: false, error: message, code };
   }
 }
 
-export async function startWindowDragging(): Promise<void> {
-  if (!isTauriRuntime()) return;
+export function createDesktopSessionBridge(): SessionWindowBridge {
+  if (!isTauriRuntime()) {
+    return createBrowserShellBridge();
+  }
+
+  return {
+    getShellState() {
+      return safeInvoke<ShellState>("get_shell_state");
+    },
+    setWindowMode(request: WindowModeRequest) {
+      return safeInvoke<ShellState>("set_window_mode", { request });
+    },
+    setVisibility(visible: boolean, reason = "toggle") {
+      return safeInvoke<ShellState>("set_visibility", { visible, reason });
+    },
+    setClickThrough(enabled: boolean) {
+      return safeInvoke<ShellState>("set_click_through", { enabled });
+    },
+    hideStudioWindow() {
+      return safeInvoke<void>("hide_studio_window");
+    },
+    async emitSessionState(message: SessionStateMessage) {
+      try {
+        await emit(NATIVE_EVENTS.SESSION_STATE, message);
+        return { ok: true, value: undefined };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+      }
+    },
+  };
+}
+
+export async function openStudioWindow(): Promise<BridgeResult<void>> {
+  if (!isTauriRuntime()) return { ok: true, value: undefined };
+  return safeInvoke<void>("open_studio_window");
+}
+
+export async function hideStudioWindow(): Promise<BridgeResult<void>> {
+  if (!isTauriRuntime()) return { ok: true, value: undefined };
+  return safeInvoke<void>("hide_studio_window");
+}
+
+export async function revealMainWindowAfterFirstFrame(): Promise<
+  BridgeResult<ShellState | null>
+> {
+  if (!isTauriRuntime()) return { ok: true, value: null };
+  return safeInvoke<ShellState>("reveal_main_window");
+}
+
+export async function startWindowDragging(): Promise<BridgeResult<void>> {
+  if (!isTauriRuntime()) return { ok: true, value: undefined };
   try {
     await getCurrentWindow().startDragging();
+    return { ok: true, value: undefined };
   } catch (err) {
-    console.warn("[PawPause] startDragging failed:", err);
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 }
 
-export async function notifyStateSync(reason: string): Promise<void> {
-  if (!isTauriRuntime()) return;
+export async function sendSessionRequest(
+  request: SessionRequest
+): Promise<BridgeResult<void>> {
+  if (!isTauriRuntime()) return { ok: true, value: undefined };
   try {
-    await invoke("notify_state_sync", { reason });
+    await emit(NATIVE_EVENTS.SESSION_REQUEST, request);
+    return { ok: true, value: undefined };
   } catch (err) {
-    console.warn("[PawPause] notify_state_sync failed:", err);
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 }
 
-export async function requestBreakPreview(modeId?: BreakModeId): Promise<void> {
-  if (!isTauriRuntime()) return;
+export async function emitProfileChanged(
+  message: ProfileChangedMessage
+): Promise<BridgeResult<void>> {
+  if (!isTauriRuntime()) return { ok: true, value: undefined };
   try {
-    await invoke("request_break_preview", { modeId: modeId ?? null });
+    await emit(NATIVE_EVENTS.PROFILE_CHANGED, message);
+    return { ok: true, value: undefined };
   } catch (err) {
-    console.warn("[PawPause] request_break_preview failed:", err);
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 }
 
-export async function setDesktopWindowMode(
-  mode: DesktopWindowMode
-): Promise<void> {
-  if (!isTauriRuntime()) return;
-  try {
-    await invoke("set_window_mode", { mode });
-  } catch (err) {
-    console.warn("[PawPause] set_window_mode failed:", err);
-  }
+/**
+ * Safely subscribes to an async Tauri event and automatically unsubscribes if
+ * cleanup runs before the Promise resolves (Section 4.1 & 8.1).
+ */
+export function createSafeEventSubscription<T>(
+  register: (handler: (payload: T) => void) => Promise<UnlistenFn>,
+  handler: (payload: T) => void
+): () => void {
+  let disposed = false;
+  let unlisten: UnlistenFn | null = null;
+
+  void register((payload) => {
+    if (!disposed) {
+      handler(payload);
+    }
+  }).then((fn) => {
+    if (disposed) {
+      fn();
+    } else {
+      unlisten = fn;
+    }
+  });
+
+  return () => {
+    disposed = true;
+    if (unlisten) {
+      unlisten();
+      unlisten = null;
+    }
+  };
 }
 
-export async function setClickThrough(enabled: boolean): Promise<void> {
-  if (!isTauriRuntime()) return;
-  try {
-    await invoke("set_click_through", { enabled });
-  } catch (err) {
-    console.warn("[PawPause] set_click_through failed:", err);
-  }
-}
+export function subscribeMainWindowEvents(handlers: {
+  onSessionRequest?: (req: SessionRequest) => void;
+  onProfileChanged?: (msg: ProfileChangedMessage) => void;
+  onShellState?: (shell: ShellState) => void;
+  onWindowMoved?: (pos: { x: number; y: number }) => void;
+}): () => void {
+  if (!isTauriRuntime()) return () => {};
+  const cleanups: Array<() => void> = [];
 
-export async function triggerEmergencyHide(): Promise<void> {
-  if (!isTauriRuntime()) return;
-  try {
-    await invoke("emergency_hide");
-  } catch (err) {
-    console.warn("[PawPause] emergency_hide failed:", err);
-  }
-}
-
-export async function subscribeNativeEvents(handlers: {
-  onBossKey?: () => void;
-  onEmergencyExitBreak?: () => void;
-  onStateSync?: (reason: string) => void;
-  onTriggerBreakPreview?: (modeId: string) => void;
-}): Promise<() => void> {
-  if (!isTauriRuntime()) {
-    return () => {};
-  }
-
-  const unlisteners: UnlistenFn[] = [];
-  if (handlers.onBossKey) {
-    unlisteners.push(
-      await listen("pawpause://boss-key", () => {
-        handlers.onBossKey?.();
-      })
+  if (handlers.onSessionRequest) {
+    const fn = handlers.onSessionRequest;
+    cleanups.push(
+      createSafeEventSubscription<SessionRequest>(
+        (cb) =>
+          listen<SessionRequest>(NATIVE_EVENTS.SESSION_REQUEST, (e) =>
+            cb(e.payload)
+          ),
+        fn
+      )
     );
   }
-  if (handlers.onEmergencyExitBreak) {
-    unlisteners.push(
-      await listen("pawpause://emergency-exit-break", () => {
-        handlers.onEmergencyExitBreak?.();
-      })
+
+  if (handlers.onProfileChanged) {
+    const fn = handlers.onProfileChanged;
+    cleanups.push(
+      createSafeEventSubscription<ProfileChangedMessage>(
+        (cb) =>
+          listen<ProfileChangedMessage>(NATIVE_EVENTS.PROFILE_CHANGED, (e) =>
+            cb(e.payload)
+          ),
+        fn
+      )
     );
   }
-  if (handlers.onStateSync) {
-    unlisteners.push(
-      await listen<string>("pawpause://state-sync", (event) => {
-        handlers.onStateSync?.(event.payload);
-      })
+
+  if (handlers.onShellState) {
+    const fn = handlers.onShellState;
+    cleanups.push(
+      createSafeEventSubscription<ShellState>(
+        (cb) =>
+          listen<ShellState>(NATIVE_EVENTS.SHELL_STATE, (e) => cb(e.payload)),
+        fn
+      )
     );
   }
-  if (handlers.onTriggerBreakPreview) {
-    unlisteners.push(
-      await listen<string>("pawpause://trigger-break-preview", (event) => {
-        handlers.onTriggerBreakPreview?.(event.payload || "");
-      })
+
+  if (handlers.onWindowMoved) {
+    const fn = handlers.onWindowMoved;
+    cleanups.push(
+      createSafeEventSubscription<{ x: number; y: number }>(
+        (cb) =>
+          getCurrentWindow().onMoved(({ payload }) =>
+            cb({ x: payload.x, y: payload.y })
+          ),
+        fn
+      )
     );
   }
 
   return () => {
-    for (const unlisten of unlisteners) {
-      unlisten();
+    for (const c of cleanups) {
+      c();
+    }
+  };
+}
+
+export function subscribeStudioWindowEvents(handlers: {
+  onSessionState?: (msg: SessionStateMessage) => void;
+  onStudioVisibility?: (msg: StudioVisibilityMessage) => void;
+}): () => void {
+  if (!isTauriRuntime()) return () => {};
+  const cleanups: Array<() => void> = [];
+
+  if (handlers.onSessionState) {
+    const fn = handlers.onSessionState;
+    cleanups.push(
+      createSafeEventSubscription<SessionStateMessage>(
+        (cb) =>
+          listen<SessionStateMessage>(NATIVE_EVENTS.SESSION_STATE, (e) =>
+            cb(e.payload)
+          ),
+        fn
+      )
+    );
+  }
+
+  if (handlers.onStudioVisibility) {
+    const fn = handlers.onStudioVisibility;
+    cleanups.push(
+      createSafeEventSubscription<StudioVisibilityMessage>(
+        (cb) =>
+          listen<StudioVisibilityMessage>(
+            NATIVE_EVENTS.STUDIO_VISIBILITY,
+            (e) => cb(e.payload)
+          ),
+        fn
+      )
+    );
+  }
+
+  return () => {
+    for (const c of cleanups) {
+      c();
     }
   };
 }

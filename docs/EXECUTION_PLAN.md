@@ -1,6 +1,6 @@
 # 📋 PawPause（萌爪歇）分阶段实施计划
 
-本计划按照**单次迭代最优完成量**拆分，每个里程碑（Milestone）都对应一个**独立可运行、可自测、可人工验收的测试点**。每次交付前必须先通过自动化自测与代码检查（TypeScript 类型检查 + Vitest 单元测试 + Vite 构建 + Rust `cargo check/test`），全部通过后再通知人工验收。
+本计划按照**单次迭代最优完成量**拆分，每个里程碑（Milestone）都对应一个**独立可运行、可自测、可人工验收的测试点**。每次交付前必须先通过自动化自测与代码检查（TypeScript 类型检查 + Vitest 单元测试 + Vite 构建 + Rust `cargo check --locked` / `cargo test --locked`）及真实运行时画面验收，并如实区分自动化、浏览器实检与 Windows 实机验证状态。
 
 ---
 
@@ -8,83 +8,70 @@
 
 | 阶段 | 名称 | 核心交付物 | 预计体量 | 当前状态 |
 | :--- | :--- | :--- | :--- | :--- |
-| **M1** | 工程底座 + 核心状态机 + 宠物上传/素材库 | Tauri 2 脚手架、番茄钟状态机、4 只内置宠物 + 单图上传成宠、可运行演示界面、老板键与托盘框架 | ~12 文件 | 🚧 **当前执行** |
-| **M2** | 模式 1：巨宠霸屏 + Windows 透明穿透底座 | 弹簧物理变大霸屏、爪印/白雾贴脸、摸头解锁/宽限凝视、Win32 像素级点击穿透与多屏 DPI 适配 | ~8 文件 | ⏳ 待 M1 验收 |
-| **M3** | 模式 2：捣蛋抢鼠标 + 插件引擎 | `BreakModePlugin` 插件注册中心、魔性便签系统、温和抢鼠标与 `Esc` 1.5s 安全逃生、模式轮换 | ~8 文件 | ⏳ 待 M2 验收 |
-| **M4** | 免打扰检测 + 趣味互动彩蛋 | 全屏游戏/会议软件免打扰、打字节奏同步、活动窗口顶部停靠、深夜催睡提醒 | ~6 文件 | ⏳ 待 M3 验收 |
-| **M5** | 融合本机 3 个旧项目 + 打包发布 | 接入你 `D:\MyProject` 3 个桌宠玩法为插件、修复旧 Bug、性能压测与 Windows 安装包构建 | 视旧项目而定 | ⏳ 待旧项目接入 |
+| **M1** | 工程底座 + 核心状态机 + 四宠分层渲染 + 离线 L1 导入 | Tauri 2 双窗协调器、纯函数截止时间状态机、4 只分层 Canvas 宠物 + 离线 L1 单图成宠（Worker + IndexedDB v2）、工坊与托盘/热键/看门狗 | ~25 文件 | 🧪 **代码、自动化与浏览器断网实测通过，待 Windows 实机终验** |
+| **M2** | 模式 1：巨宠霸屏完整演出 + Windows 像素级穿透 | 完整弹簧物理、玻璃爪印与呼气白雾、连续摸头解锁/温柔档、Win32 像素级点击穿透与完整跨屏适配 | ~8 文件 | ⏳ 待 M1 Windows 实机验收 |
+| **M3** | 模式 2：捣蛋抢鼠标 + 插件引擎 | `BreakModePlugin` 轮换与盲盒、魔性便签系统、温和抢鼠标与 `Esc` 1.5s 安全逃生 | ~8 文件 | ⏳ 待 M2 验收 |
+| **M4** | 免打扰检测 + 趣味互动彩蛋 | 全屏游戏/会议软件免打扰、真实击键频率同步、活动窗口顶部停靠、深夜催睡提醒 | ~6 文件 | ⏳ 待 M3 验收 |
+| **M5** | 融合本机 3 个旧项目 + 打包发布 | 接入 `D:\MyProject` 3 个桌宠玩法为插件、性能压测与 Windows 安装包构建 | 视旧项目而定 | ⏳ 待旧项目接入 |
 
 ---
 
 ## 各阶段具体实行计划
 
-### M1：工程底座 + 番茄钟状态机 + 宠物素材库与上传（当前阶段）
+### M1：工程底座 + 番茄钟状态机 + 四宠分层动画 + 离线 L1 导入（当前阶段）
 
-**目标**：搭好零报错的 Tauri 2 + React + TS 工程骨架，跑通**核心番茄钟状态机**、**内置 4 只宠物 Canvas 动画**、**自定义上传宠物（含自动透明边缘/贴纸白边与果冻形变）**，以及 **Tauri 2 透明无边框窗体 + 系统托盘 + 全局快捷键配置**。
+**实施依据**：按 [`docs/M1_IMPLEMENTATION_PLAN.md`](./M1_IMPLEMENTATION_PLAN.md) 第 8 节 A–F 顺序交付：
 
-**具体任务拆解**：
-1. **工程脚手架与工具链**：初始化 `package.json`（React 19 / Vite 6 / TypeScript 5 / Vitest）、`src-tauri`（Tauri 2 + Tray + Global Shortcut 插件），配置严格 TS 检查与测试脚本。
-2. **番茄钟状态机 (`src/core/pomodoroEngine.ts`)**：
-   - 实现 `idle` / `focus` / `warn` / `break` / `snooze` / `stealth_pause` 状态流转；
-   - 支持自定义时长 + 极速测试档（5s 专注 / 3s 蓄力 / 5s 休息）；
-   - 纯函数/事件驱动设计，零 UI 耦合，编写完整 Vitest 单元测试。
-3. **休息模式插件接口 (`src/core/breakModes.ts`)**：
-   - 定义 `BreakModePlugin` 标准接口，注册 Mode 1（`giant-takeover` 预览版）与 Mode 2（`mischief-grab` 占位插槽），为 M2/M3/M5 铺路。
-4. **宠物渲染与工坊 (`src/core/petLibrary.ts`, `src/components/PetCanvas.tsx`, `src/components/PetStudioModal.tsx`)**：
-   - 内置 4 只高辨识度 Canvas 原创宠物（摸鱼橘猫、暴躁大鹅、像素柴犬、佛系水豚），具备呼吸、眨眼、蓄力发抖、霸屏放大动画；
-   - 实现 **L1 单图上传成宠**：支持拖拽/选择本地 PNG/JPG，提供「一键去纯色/浅色背景容差滑块」+「贴纸白边开关」+ 本地持久化（`localStorage` / DataURL 压缩），上传后立刻套用呼吸与霸屏物理动画。
-5. **Tauri 2 Rust 后端基础 (`src-tauri/src/lib.rs`)**：
-   - 配置透明无边框置顶窗体、系统托盘（显示/隐藏、紧急退出休息、退出应用）；
-   - 提供 IPC 命令：切换点击穿透（`set_ignore_cursor_events`）、老板键隐藏/恢复、窗口模式切换（小宠模式 vs 霸屏模式）。
+1. **核心状态机与模式边界**：
+   - `src/core/pomodoroEngine.ts`（纯截止时间推进、`normal`/`demo`/`preview` 隔离、跨段延迟唤醒、时长校验）
+   - `src/core/sessionController.ts`、`src/core/protocol.ts`、`src/core/breakModes.ts`（`giant-takeover` 开放预览，`mischief-grab` 注册为 M3 不可用占位）
+2. **四只内置分层角色与画面构图**：
+   - `src/render/motion.ts`、`src/render/stage.ts`、`src/render/sticker.ts`、`src/render/characters/{orangeCat,chaosGoose,pixelShiba,chillCapybara}.ts`
+   - `src/components/{PetCanvas,PetDock,BreakPreview}.tsx`（单 RAF 分级帧率调度、`1280×720` 下四宠及自制贴纸霸屏轮廓占比 73.3%–78.6%）
+3. **离线 L1 单图成宠与 IndexedDB 持久化**：
+   - `src/core/petCutout.ts`、`src/core/petCutoutWorker.ts`、`src/core/petRepository.ts`（纯离线静态 PNG/JPG 文件头与 EXIF 校验、四邻域去背保白肚皮、羽化白边、空图拦截、IndexedDB `paw-pause-v2` 原子事务与 v1 幂等迁移，已移除 `@imgly/background-removal`）
+4. **独立工坊与 Rust 原生协调器**：
+   - `src/components/StudioView.tsx` 与 `src/components/studio/{LibraryPane,ImportPane,TimerSettings}.tsx`
+   - `src-tauri/src/{window_state,tray,lib}.rs` 及 `src-tauri/tauri.conf.json`（非抢焦隐藏启动、物理工作区定位/还原、看门狗、`show_menu_on_left_click(false)` 与 `dragDropEnabled=false`）
 
-**可测试点 M1**：
-- 自动自测：`pnpm typecheck`、`pnpm test`、`pnpm build`、`cargo check`、`cargo test` 全绿；
-- 人工测试：启动应用后能切换 4 只内置宠物、上传自己的图片生成动效桌宠、点击「极速测试番茄钟」走完专注→蓄力→霸屏预览→宽限→结束全流程。
+**M1 当前验收状态**：
+- **自动化检查**：`pnpm typecheck`、`pnpm test`（28 项）、`pnpm build`、`cargo check --locked`、`cargo test --locked`（4 项）全部通过；
+- **浏览器断网实检**：`1280×720` 下完成橘猫 15 秒全程录像与轮廓测量、四宠霸屏占比测量、`820×580`/`1060×720` 工坊布局、断网导入 JPG/透明 PNG/伪装图拦截、刷新持久化与删除回退；
+- **Windows 实机验收**：因当前开发环境为 Linux 容器，待在 Windows 10/11 运行 `pnpm tauri dev` 按 `docs/M1_IMPLEMENTATION_PLAN.md` 第 8.2 节逐项复核焦点、穿透、DPI、热键与双窗行为。
 
 ---
 
 ### M2：模式 1「巨宠霸屏 / 贴脸撒娇」完整演出 + Win32 穿透底座
 
 **具体任务拆解**：
-1. 实现 Spring 阻尼弹性放大动画（从 `140px` 平滑膨胀至屏幕工作区 `75%~85%`）+ 屏幕轻震动效果。
-2. 实现玻璃贴脸特效层（半透明肉垫爪印随点击/出现印在屏幕 + 缓慢消散的呼气白雾）。
-3. 实现双解锁机制：温柔档（呼吸引导环 + 休息倒计时）与互动档（鼠标连续抚摸宠物头 5 秒积满爱心条解锁），以及「再肝 5 分钟」1.4x 死亡凝视惩罚态。
-4. Rust 侧完善 Windows 专属 `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW` 样式、像素级鼠标悬停穿透切换、多显示器与高 DPI 坐标换算。
-
-**可测试点 M2**：
-- Windows 桌面实测：工作时点击宠物外透明区域完全穿透到 IDE/浏览器且不抢焦点；倒计时到点平滑霸屏；摸头解锁、宽限凝视、老板键 `Ctrl+Alt+H` 瞬缩全部正常。
+1. 实现完整弹簧物理阻尼曲线与轻震动。
+2. 实现玻璃贴脸特效层（半透明肉垫爪印 + 缓慢消散呼气白雾）。
+3. 实现温柔档（呼吸引导环）与互动档（连续摸头 5 秒积满爱心解锁）。
+4. Rust 侧完善 Windows 像素级鼠标悬停穿透切换与完整跨屏适配。
 
 ---
 
 ### M3：模式 2「捣蛋抢鼠标 + 魔性便签」+ 模式盲盒轮换
 
 **具体任务拆解**：
-1. 实现「魔性便签系统」：宠物从屏幕边缘叼出可拖拽/可拍飞的提醒便签（内置搞笑护肝文案库，支持用户自定义文案）。
-2. 实现「温和抢鼠标」：Rust 侧通过 Windows `SetCursorPos` 结合用户鼠标活动检测，以低速度平滑引导指针向休息按钮移动（带碰撞保护与速度上限）。
-3. 实现三重逃生机制：长按 `Esc` 1.5 秒、老板键 `Ctrl+Alt+H`、托盘「紧急结束休息」立刻释放并清空便签。
-4. 支持在设置面板选择「巨宠霸屏 / 捣蛋抢鼠标 / 每次随机盲盒」。
-
-**可测试点 M3**：
-- 切换到模式 2 触发休息，验证便签弹出/拍飞、鼠标轻拉引导、长按 `Esc` 1.5s 立即解除且无鼠标残留卡顿。
+1. 实现魔性便签系统与自定义文案。
+2. 实现温和抢鼠标引导（速度上限与防锁死）。
+3. 实现长按 `Esc` 1.5 秒、老板键、托盘三重逃生。
+4. 开放模式 2 及盲盒轮换入口。
 
 ---
 
 ### M4：智能免打扰 + 趣味互动彩蛋
 
 **具体任务拆解**：
-1. Rust 侧实现前台全屏检测与常见会议/录屏进程白名单（腾讯会议、Zoom、Teams、OBS 等），命中时静默挂起霸屏。
-2. 实现 Bongo Cat 打字节奏同步（仅监听按键事件频率，严禁记录键值）。
-3. 实现活动窗口标题栏坐标追踪与宠物顶部停靠。
-4. 实现深夜护肝催睡模式（23:30 后自动戴睡帽打哈欠）。
-
-**可测试点 M4**：
-- 全屏播视频/开会议时不弹出打扰；编辑器打字时宠物同步敲爪；调整系统/测试时间验证深夜催睡演出。
+1. 全屏与会议软件白名单免打扰。
+2. 真实击键频率同步（不记录键值）。
+3. 活动窗口标题栏停靠与深夜催睡彩蛋。
 
 ---
 
 ### M5：整合本机 3 个旧项目 + Windows 安装包发布
 
 **具体任务拆解**：
-1. 接收你本机 `D:\MyProject` 三个桌宠项目的核心代码/说明，提炼玩法为独立 `BreakModePlugin`，修复原有 Bug。
-2. 内存与 CPU 专项优化（空闲降帧 15 FPS、纹理复用、确保常驻内存 < 60MB）。
-3. 配置 Tauri Bundler 输出 Windows `.msi` / `.exe` 安装包与便携版。
+1. 提炼本机 3 个桌宠玩法为标准 `BreakModePlugin`。
+2. 内存/CPU 压测优化与 Windows 安装包构建。

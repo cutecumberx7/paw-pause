@@ -1,23 +1,22 @@
 # 🐾 PawPause（萌爪歇）
 
-> **专注时极度乖巧，休息时极度霸道** —— 基于 **Tauri 2 (Rust + React + TypeScript + Canvas)** 的番茄钟霸屏互动桌宠。
+> **专注时极度乖巧，休息时极度霸道** —— 基于 **Tauri 2 (Rust + React 19 + TypeScript + Canvas 2D)** 的番茄钟霸屏互动桌宠。
 
-## ✨ 核心特性（V1 规划）
+## ✨ M1 当前已交付能力
 
-- **零门槛自定义宠物**：内置 4 只原创动画桌宠（摸鱼橘猫、暴躁大鹅、像素柴犬、佛系水豚），同时支持**直接上传自家宠物照片/表情包**，纯前端一键去背、添加贴纸白边，并自动赋予呼吸、果冻弹跳与霸屏震动动画。
-- **番茄钟状态机**：支持自定义专注/蓄力/休息时长（内置极速测试档），覆盖 `专注 → 60s 蓄力预告 → 到点霸屏 → 宽限凝视 → 回归待机` 全流程。
-- **两大招牌休息模式（插件化架构）**：
-  1. **巨宠霸屏 / 贴脸撒娇**（`giant-takeover`）：到点瞬间弹性膨胀占屏，支持摸头解锁与宽限凝视。
-  2. **捣蛋抢鼠标 + 魔性便签**（`mischief-grab`）：贴出搞笑护肝便签并温和拉走鼠标，支持 `Esc` 长按 1.5s 立即释放。
-- **防社死安全设计**：内置全局老板键 `Ctrl+Alt+H` 一键隐藏/逃生、系统托盘紧急退出休息。
+- **四只分层原创 Canvas 桌宠**：摸鱼橘猫、暴躁大鹅、像素柴犬（32×32 整数像素网格）、佛系水豚。均支持待机、专注局部动作（敲爪/点喙/点头）、最后 3 秒蓄力预警、全工作区 70%–80% 霸屏扑近与撒娇，以及原位 1.4 倍睁眼宽限凝视。
+- **离线 L1 单图成宠**：纯离线本地处理静态 PNG/JPG（文件头与 EXIF 方向校验、2400 万像素上限保护、边缘连通纯色去背且保留封闭白肚皮、保留透明 PNG 原 Alpha、可切换羽化白边、Web Worker 后台像素计算），单份 PNG Blob 原子写入 IndexedDB (`paw-pause-v2`)，支持从 v1 `localStorage` 幂等迁移与失败重试。
+- **统一番茄钟状态机与双窗口协议**：六态截止时间驱动（`idle` / `focus` / `warn` / `break` / `snooze` / `stealth_pause`），严格区分正式专注、15 秒「极速体验」与 5 秒「只看霸屏」，独立 `studio` 工坊窗口与 `main` 桌角主窗仅通过版本化消息与快照同步。当前仅开放 `giant-takeover` 预览，`mischief-grab` 注册为 M3 不可用占位。
+- **原生窗口底座与安全逃生**：透明无边框非抢焦小窗、物理工作区定位与还原、系统托盘（左键直达工坊，右键含「只看霸屏」「显示/隐藏」「桌宠穿透」「紧急结束休息」「退出」）、全局老板键 `Ctrl+Alt+H` 按下沿触发及一次性入场看门狗兜底。
 
 ## 📚 项目文档
 
 - [核心设计方案](docs/DESIGN.md)
+- [第一阶段代码实现方案（M1）](docs/M1_IMPLEMENTATION_PLAN.md)
 - [分阶段实施计划（M1–M5）](docs/EXECUTION_PLAN.md)
 - [模块测试点文档](docs/TEST_PLAN.md)
 
-## 🚀 本地开发与测试
+## 🚀 本地开发与验收
 
 ### 前置依赖
 - Node.js 20+ & `pnpm`
@@ -30,16 +29,16 @@
 # 安装前端依赖
 pnpm install
 
-# 启动前端浏览器预览（快速测试状态机、宠物工坊与动画）
+# 启动浏览器预览（使用同一套运行时与内嵌工坊，便于核对动画与 L1 导入）
 pnpm dev
 
-# 启动完整 Tauri 2 桌面应用
+# 启动完整 Tauri 2 桌面应用（Windows 实机验收）
 pnpm tauri dev
 
-# 代码检查与自动化测试
+# 五项自动化基线检查
 pnpm typecheck
 pnpm test
 pnpm build
-cargo check --manifest-path src-tauri/Cargo.toml
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo check --locked --manifest-path src-tauri/Cargo.toml
+cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```

@@ -1,81 +1,54 @@
 import {
-  EyeOff,
-  Play,
-  RotateCcw,
-  SlidersHorizontal,
-  Zap,
-} from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { GiantTakeoverOverlay } from "./components/GiantTakeoverOverlay";
-import { MischiefBreakOverlay } from "./components/MischiefBreakOverlay";
-import { PetCanvas } from "./components/PetCanvas";
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { BreakPreview } from "./components/BreakPreview";
+import { PetDock } from "./components/PetDock";
 import { StudioView } from "./components/StudioView";
-import { loadAppSettings, type AppSettings } from "./core/appSettings";
-import { breakModeRegistry } from "./core/breakModes";
+import { DEFAULT_SETTINGS, type AppSettings } from "./core/appSettings";
+import { BUILTIN_PETS, type PetProfile } from "./core/petLibrary";
+import { sharedPetRepository } from "./core/petRepository";
+import { SessionController } from "./core/sessionController";
 import {
-  BUILTIN_PETS,
-  loadActivePetId,
-  loadCustomPets,
-  type PetProfile,
-} from "./core/petLibrary";
+  createEmbeddedStudioClient,
+  type StudioProfileData,
+} from "./core/studioClient";
 import {
-  PomodoroEngine,
-  formatTime,
-  type BreakModeId,
-  type PomodoroSnapshot,
-} from "./core/pomodoroEngine";
-import {
+  createDesktopSessionBridge,
   isTauriRuntime,
   openStudioWindow,
-  setDesktopWindowMode,
+  revealMainWindowAfterFirstFrame,
   startWindowDragging,
-  subscribeNativeEvents,
-  triggerEmergencyHide,
+  subscribeMainWindowEvents,
 } from "./core/tauriBridge";
+import { stageScheduler } from "./render/stage";
 
 export function App() {
-  const [customPets, setCustomPets] = useState<PetProfile[]>(() =>
-    loadCustomPets()
+  const [settings, setSettings] = useState<AppSettings>(() => ({
+    ...DEFAULT_SETTINGS,
+  }));
+  const [activeCustomPet, setActiveCustomPet] = useState<PetProfile | null>(
+    null
   );
-  const [activePetId, setActivePetId] = useState<string>(() =>
-    loadActivePetId()
+  const [lockedPetSnapshot, setLockedPetSnapshot] = useState<PetProfile | null>(
+    null
   );
-  const [settings, setSettings] = useState<AppSettings>(() =>
-    loadAppSettings()
-  );
-  const [hovered, setHovered] = useState(false);
+  const [activePetId, setActivePetId] = useState<string>(BUILTIN_PETS[0].id);
   const [speechBubble, setSpeechBubble] = useState<string | null>(null);
   const [embeddedStudioOpen, setEmbeddedStudioOpen] = useState(false);
+  const [dragVelocityX, setDragVelocityX] = useState(0);
+
   const patIndexRef = useRef(0);
   const bubbleTimerRef = useRef<number | null>(null);
+  const dragDecayTimerRef = useRef<number | null>(null);
+  const lastMoveSampleRef = useRef<{ x: number; t: number } | null>(null);
+  const revealedWindowRef = useRef(false);
 
-  const engineRef = useRef<PomodoroEngine | null>(null);
-  if (!engineRef.current) {
-    engineRef.current = new PomodoroEngine({
-      focusSeconds: settings.focusSeconds,
-      warnSeconds: settings.warnSeconds,
-      breakSeconds: settings.breakSeconds,
-      snoozeSeconds: settings.snoozeSeconds,
-      maxSnoozes: settings.maxSnoozes,
-      breakModeId: settings.breakModeId,
-    });
-  }
-
-  const [snapshot, setSnapshot] = useState<PomodoroSnapshot>(() =>
-    engineRef.current!.getSnapshot()
-  );
-
-  const allPets = useMemo(
-    () => [...BUILTIN_PETS, ...customPets],
-    [customPets]
-  );
-
-  const activePet = useMemo(
-    () => allPets.find((p) => p.id === activePetId) ?? BUILTIN_PETS[0],
-    [allPets, activePetId]
-  );
-
-  const showBubble = useCallback((text: string, durationMs = 2800) => {
+  const showBubble = useCallback((text: string, durationMs = 2500) => {
     setSpeechBubble(text);
     if (bubbleTimerRef.current !== null) {
       window.clearTimeout(bubbleTimerRef.current);
@@ -86,103 +59,112 @@ export function App() {
     }, durationMs);
   }, []);
 
-  const syncFromStorage = useCallback(() => {
-    const nextPets = loadCustomPets();
-    const nextActiveId = loadActivePetId();
-    const nextSettings = loadAppSettings();
-    setCustomPets(nextPets);
-    setActivePetId(nextActiveId);
-    setSettings(nextSettings);
+  const controllerRef = useRef<SessionController | null>(null);
+  if (!controllerRef.current) {
+    controllerRef.current = new SessionController({
+      bridge: createDesktopSessionBridge(),
+      onReloadProfile: async () => {
+        const loaded = await sharedPetRepository.loadActivePetOnly();
+        setSettings(loaded.settings);
+        setActivePetId(loaded.activePetId);
+        setActiveCustomPet(loaded.activeCustomPet);
+        return {
+          profileRevision: loaded.profileRevision,
+          config: loaded.settings,
+          activePetId: loaded.activePetId,
+        };
+      },
+      onBubbleHint: (text) => {
+        showBubble(text, 2500);
+      },
+    });
+  }
+  const controller = controllerRef.current;
 
-    if (engineRef.current) {
-      const updated = engineRef.current.updateConfig({
-        focusSeconds: nextSettings.focusSeconds,
-        warnSeconds: nextSettings.warnSeconds,
-        breakSeconds: nextSettings.breakSeconds,
-        snoozeSeconds: nextSettings.snoozeSeconds,
-        maxSnoozes: nextSettings.maxSnoozes,
-        breakModeId: nextSettings.breakModeId,
-      });
-      setSnapshot(updated);
-    }
-  }, []);
-
-  const triggerInstantBreakPreview = useCallback(
-    (overrideModeId?: BreakModeId) => {
-      const engine = engineRef.current;
-      if (!engine) return;
-      const latestSettings = loadAppSettings();
-      const targetMode = overrideModeId || latestSettings.breakModeId;
-      setSettings({ ...latestSettings, breakModeId: targetMode });
-      setEmbeddedStudioOpen(false);
-
-      engine.reset();
-      engine.updateConfig({
-        focusSeconds: 5,
-        warnSeconds: 2,
-        breakSeconds: Math.max(20, latestSettings.breakSeconds),
-        snoozeSeconds: Math.min(30, latestSettings.snoozeSeconds),
-        breakModeId: targetMode,
-      });
-      engine.startFocus();
-      const breakSnap = engine.tick(5);
-      setSnapshot(breakSnap);
-      engine.updateConfig({ focusSeconds: latestSettings.focusSeconds });
-    },
-    []
+  const snapshot = useSyncExternalStore(
+    controller.subscribe,
+    controller.getSnapshot,
+    controller.getSnapshot
   );
 
-  // 1-second deterministic Pomodoro loop
+  // Bootstrap: main window runs one-time IndexedDB migration before publishing ready snapshot (Section 4.2.1 & 6.2)
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (!engineRef.current) return;
-      setSnapshot(engineRef.current.tick(1));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, []);
+    let active = true;
 
-  // Sync Tauri desktop window dimensions on takeover enter/exit
-  useEffect(() => {
-    const isTakeover = snapshot.phase === "break";
-    void setDesktopWindowMode(isTakeover ? "takeover" : "compact");
-  }, [snapshot.phase]);
-
-  // Listen to native Tauri events + cross-window storage sync
-  useEffect(() => {
-    let cleanup = () => {};
-    void subscribeNativeEvents({
-      onBossKey: () => {
-        const engine = engineRef.current;
-        if (!engine) return;
-        const curr = engine.getSnapshot();
-        setSnapshot(
-          curr.phase === "stealth_pause"
-            ? engine.exitStealth()
-            : engine.enterStealth(true)
-        );
+    const unsubNative = subscribeMainWindowEvents({
+      onSessionRequest: (req) => {
+        void controller.handleRequest(req);
       },
-      onEmergencyExitBreak: () => {
-        const engine = engineRef.current;
-        if (!engine) return;
-        setSnapshot(engine.reset());
+      onProfileChanged: () => {
+        void sharedPetRepository.loadActivePetOnly().then((loaded) => {
+          if (!active) return;
+          setSettings(loaded.settings);
+          setActivePetId(loaded.activePetId);
+          setActiveCustomPet(loaded.activeCustomPet);
+          controller.applyProfileUpdate(
+            loaded.profileRevision,
+            loaded.settings,
+            loaded.activePetId
+          );
+        });
       },
-      onStateSync: () => {
-        syncFromStorage();
+      onShellState: (shell) => {
+        controller.syncShellState(shell);
+        stageScheduler.setGloballyPaused(!shell.visible);
       },
-      onTriggerBreakPreview: (modeId) => {
-        triggerInstantBreakPreview(modeId || undefined);
+      onWindowMoved: (pos) => {
+        const now = performance.now();
+        const prev = lastMoveSampleRef.current;
+        lastMoveSampleRef.current = { x: pos.x, t: now };
+        if (prev && now - prev.t > 4 && now - prev.t < 150) {
+          const vx = ((pos.x - prev.x) / (now - prev.t)) * 1000;
+          setDragVelocityX(vx);
+          if (dragDecayTimerRef.current !== null) {
+            window.clearTimeout(dragDecayTimerRef.current);
+          }
+          dragDecayTimerRef.current = window.setTimeout(() => {
+            setDragVelocityX(0);
+            lastMoveSampleRef.current = null;
+          }, 180);
+        }
       },
-    }).then((fn) => {
-      cleanup = fn;
     });
 
-    const onStorage = () => syncFromStorage();
-    window.addEventListener("storage", onStorage);
-    return () => {
-      cleanup();
-      window.removeEventListener("storage", onStorage);
+    const onVisibility = () => {
+      if (!document.hidden) {
+        controller.reconcileNow();
+      }
     };
-  }, [syncFromStorage, triggerInstantBreakPreview]);
+    document.addEventListener("visibilitychange", onVisibility);
+
+    void (async () => {
+      await sharedPetRepository.bootstrapAndMigrate();
+      const loaded = await sharedPetRepository.loadActivePetOnly();
+      if (!active) return;
+      setSettings(loaded.settings);
+      setActivePetId(loaded.activePetId);
+      setActiveCustomPet(loaded.activeCustomPet);
+      await controller.initialize();
+      if (!active) return;
+      controller.markReady(
+        loaded.profileRevision,
+        loaded.settings,
+        loaded.activePetId
+      );
+    })();
+
+    return () => {
+      active = false;
+      unsubNative();
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (bubbleTimerRef.current !== null) {
+        window.clearTimeout(bubbleTimerRef.current);
+      }
+      if (dragDecayTimerRef.current !== null) {
+        window.clearTimeout(dragDecayTimerRef.current);
+      }
+    };
+  }, [controller]);
 
   // Browser preview fallback for Boss Key (Ctrl+Alt+H)
   useEffect(() => {
@@ -190,221 +172,203 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.altKey && e.key.toLowerCase() === "h") {
         e.preventDefault();
-        const engine = engineRef.current;
-        if (!engine) return;
-        const curr = engine.getSnapshot();
-        setSnapshot(
-          curr.phase === "stealth_pause"
-            ? engine.exitStealth()
-            : engine.enterStealth(true)
-        );
+        void controller.toggleHide();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
+  }, [controller]);
+
+  useEffect(() => {
+    stageScheduler.setGloballyPaused(snapshot.phase === "stealth_pause");
+  }, [snapshot.phase]);
+
+  useEffect(() => {
+    if (snapshot.phase === "break" && embeddedStudioOpen) {
+      setEmbeddedStudioOpen(false);
+    }
+  }, [snapshot.phase, embeddedStudioOpen]);
+
+  const currentSelectedPet = useMemo(() => {
+    if (activeCustomPet && activeCustomPet.id === activePetId) {
+      return activeCustomPet;
+    }
+    return BUILTIN_PETS.find((p) => p.id === activePetId) ?? BUILTIN_PETS[0];
+  }, [activePetId, activeCustomPet]);
+
+  // Lock the pet snapshot for the entire duration of an active break takeover
+  useEffect(() => {
+    if (snapshot.phase === "break" && !lockedPetSnapshot) {
+      setLockedPetSnapshot(currentSelectedPet);
+    } else if (snapshot.phase !== "break" && lockedPetSnapshot) {
+      setLockedPetSnapshot(null);
+    }
+  }, [snapshot.phase, lockedPetSnapshot, currentSelectedPet]);
+
+  const activePet =
+    snapshot.phase === "break" && lockedPetSnapshot
+      ? lockedPetSnapshot
+      : currentSelectedPet;
+
+  const embeddedStudioClient = useMemo(() => {
+    if (isTauriRuntime()) return null;
+    return createEmbeddedStudioClient({
+      controller,
+      repository: sharedPetRepository,
+      onProfileCommitted: (profile: StudioProfileData) => {
+        setSettings(profile.settings);
+        setActivePetId(profile.activePetId);
+        const matchCustom =
+          profile.customPets.find((p) => p.id === profile.activePetId) ?? null;
+        setActiveCustomPet(matchCustom);
+        controller.applyProfileUpdate(
+          profile.profileRevision,
+          profile.settings,
+          profile.activePetId
+        );
+      },
+      onHideStudio: () => setEmbeddedStudioOpen(false),
+    });
+  }, [controller]);
+
+  useEffect(() => {
+    return () => {
+      embeddedStudioClient?.dispose();
+    };
+  }, [embeddedStudioClient]);
+
+  const handleFirstFramePainted = useCallback(() => {
+    if (revealedWindowRef.current || !isTauriRuntime()) return;
+    revealedWindowRef.current = true;
+    void revealMainWindowAfterFirstFrame();
   }, []);
 
-  const handleOpenStudio = () => {
+  const handleOpenStudio = useCallback(() => {
     if (isTauriRuntime()) {
       void openStudioWindow();
     } else {
       setEmbeddedStudioOpen(true);
     }
-  };
+  }, []);
 
-  const handlePatPet = () => {
+  const handlePatPet = useCallback(() => {
     const pool =
       activePet.patLines && activePet.patLines.length > 0
         ? activePet.patLines
         : [activePet.catchphrase];
     const line = pool[patIndexRef.current % pool.length];
     patIndexRef.current += 1;
-    showBubble(line);
-  };
+    showBubble(line, 2500);
+  }, [activePet, showBubble]);
 
-  const handleStartOrReset = () => {
-    const engine = engineRef.current;
-    if (!engine) return;
+  const handleStartOrReset = useCallback(() => {
     if (snapshot.phase === "idle") {
-      setSnapshot(engine.startFocus());
-      showBubble("专注开始，我乖乖陪着你～");
+      const res = controller.startFocus();
+      if (res.ok) {
+        showBubble("专注开始，我乖乖陪着你～", 2200);
+      }
     } else {
-      setSnapshot(engine.reset());
-      showBubble("番茄钟已重置");
+      controller.reset();
+      showBubble("本轮计时已重置", 2000);
     }
-  };
+  }, [controller, snapshot.phase, showBubble]);
 
-  const handleSnooze = () => {
-    const engine = engineRef.current;
-    if (!engine) return;
-    if (engine.snooze()) {
-      setSnapshot(engine.getSnapshot());
-      showBubble("就再信你最后一次，我盯着你呢！", 3600);
+  const handleStartDemo = useCallback(() => {
+    const res = controller.startDemo();
+    if (!res.ok) {
+      showBubble("请先重置当前计时再体验", 2200);
     }
-  };
+  }, [controller, showBubble]);
 
-  const handleCompleteBreak = () => {
-    const engine = engineRef.current;
-    if (!engine) return;
-    setSnapshot(engine.completeBreak());
-    showBubble("休息充能完成，继续加油！");
-  };
-
-  const handleEmergencyEscape = () => {
-    const engine = engineRef.current;
-    if (!engine) return;
-    setSnapshot(engine.reset());
-  };
-
-  const handleBossHide = () => {
-    const engine = engineRef.current;
-    if (!engine) return;
-    if (isTauriRuntime()) {
-      void triggerEmergencyHide();
+  const handleSnooze = useCallback(() => {
+    const res = controller.snooze();
+    if (res.ok) {
+      showBubble("盯紧你啦", 1600);
     }
-    const curr = engine.getSnapshot();
-    setSnapshot(
-      curr.phase === "stealth_pause"
-        ? engine.exitStealth()
-        : engine.enterStealth(true)
-    );
-  };
+  }, [controller, showBubble]);
 
-  const isTakeover = snapshot.phase === "break";
+  const handleFinishBreak = useCallback(() => {
+    controller.finishBreak(snapshot.runId, snapshot.entryId);
+  }, [controller, snapshot.runId, snapshot.entryId]);
+
+  const handleEmergencyExit = useCallback(() => {
+    controller.emergencyExit();
+  }, [controller]);
+
+  const handleHide = useCallback(() => {
+    void controller.toggleHide();
+  }, [controller]);
+
+  const handleBreakPetTap = useCallback(() => {
+    controller.interactBreakMode({ type: "pet_tap" });
+  }, [controller]);
+
+  const isTakeoverVisible =
+    snapshot.phase === "break" &&
+    !snapshot.takeoverDegraded &&
+    (snapshot.takeoverReady || !isTauriRuntime());
+
   const isStealth = snapshot.phase === "stealth_pause";
-  const breakPrompt =
-    activePet.source === "custom"
-      ? activePet.catchphrase
-      : breakModeRegistry.pickPrompt(
-          snapshot.breakModeId,
-          snapshot.escalationLevel > 0,
-          snapshot.completedCycles + snapshot.escalationLevel
-        );
-
-  const basePetSize = Math.round(
-    (snapshot.phase === "snooze" ? 200 : 176) * settings.petScale
-  );
-
-  // Browser-only embedded Studio fallback when not inside Tauri dual-window runtime
-  if (embeddedStudioOpen && !isTauriRuntime()) {
-    return (
-      <div className="embedded-studio-frame">
-        <StudioView
-          onCloseEmbedded={() => setEmbeddedStudioOpen(false)}
-          onEmbeddedStateChange={syncFromStorage}
-          onEmbeddedBreakPreview={(modeId) => triggerInstantBreakPreview(modeId)}
-        />
-      </div>
-    );
-  }
 
   return (
     <div
-      className={`pet-viewport ${isTauriRuntime() ? "is-tauri" : "is-browser"}`}
+      className={`pet-viewport ${isTauriRuntime() ? "is-tauri" : "is-browser"} ${
+        isTakeoverVisible ? "is-takeover-active" : ""
+      }`}
     >
       {isStealth ? (
-        <button className="stealth-chip" onClick={handleBossHide}>
-          🕶️ 已隐身 · 点击恢复
-        </button>
-      ) : isTakeover ? (
-        snapshot.breakModeId === "mischief-grab" ? (
-          <MischiefBreakOverlay
-            pet={activePet}
-            snapshot={snapshot}
-            canSnooze={engineRef.current?.canSnooze() ?? false}
-            onCompleteBreak={handleCompleteBreak}
-            onSnooze={handleSnooze}
-            onEmergencyEscape={handleEmergencyEscape}
-          />
-        ) : (
-          <GiantTakeoverOverlay
-            pet={activePet}
-            snapshot={snapshot}
-            promptText={breakPrompt}
-            unlockStyle={settings.unlockStyle}
-            canSnooze={engineRef.current?.canSnooze() ?? false}
-            onCompleteBreak={handleCompleteBreak}
-            onSnooze={handleSnooze}
-            onEmergencyEscape={handleEmergencyEscape}
-          />
-        )
-      ) : (
-        <div
-          className={`pet-floating-unit ${hovered ? "is-hovered" : ""}`}
-          onMouseEnter={() => setHovered(true)}
-          onMouseLeave={() => setHovered(false)}
-          onDoubleClick={handleOpenStudio}
-        >
-          {speechBubble && (
-            <div className="pet-bubble" role="status">
-              {speechBubble}
-            </div>
-          )}
-
-          <div className="pet-canvas-slot">
-            <PetCanvas
-              pet={activePet}
-              phase={snapshot.phase}
-              escalationLevel={snapshot.escalationLevel}
-              size={Math.min(224, basePetSize)}
-              draggable={isTauriRuntime()}
-              onDragStart={() => {
-                void startWindowDragging();
-              }}
-              onPetClick={handlePatPet}
-            />
-          </div>
-
-          {/* Sleek frosted-glass hover pill */}
-          <div
-            className={`pet-dock-pill phase-${snapshot.phase} ${
-              hovered || snapshot.phase !== "idle" ? "visible" : "subtle"
-            }`}
+        !isTauriRuntime() ? (
+          <button
+            type="button"
+            className="stealth-restore-chip"
+            onClick={handleHide}
           >
-            <span className={`status-dot dot-${snapshot.phase}`} />
-            <span className="dock-time">
-              {snapshot.phase === "idle"
-                ? activePet.name
-                : formatTime(snapshot.remainingSeconds)}
-            </span>
+            已隐藏桌宠 · 点击恢复 (Ctrl+Alt+H)
+          </button>
+        ) : null
+      ) : isTakeoverVisible ? (
+        <BreakPreview
+          pet={activePet}
+          snapshot={snapshot}
+          getEffectiveNowMs={() => controller.getEffectiveNowMs()}
+          onPetTap={handleBreakPetTap}
+          onSnooze={handleSnooze}
+          onFinishBreak={handleFinishBreak}
+          onEmergencyExit={handleEmergencyExit}
+        />
+      ) : (
+        <PetDock
+          pet={activePet}
+          snapshot={snapshot}
+          petScale={settings.petScale}
+          speechBubble={speechBubble}
+          draggable={isTauriRuntime()}
+          dragVelocityX={dragVelocityX}
+          getEffectiveNowMs={() => controller.getEffectiveNowMs()}
+          onDragStart={() => {
+            void startWindowDragging();
+          }}
+          onPatPet={handlePatPet}
+          onOpenStudio={handleOpenStudio}
+          onStartOrReset={handleStartOrReset}
+          onStartDemo={handleStartDemo}
+          onHide={handleHide}
+          onFinishBreak={handleFinishBreak}
+          onSnooze={handleSnooze}
+          onFirstFramePainted={handleFirstFramePainted}
+        />
+      )}
 
-            <div className="dock-actions">
-              <button
-                className="dock-icon-btn"
-                onClick={handleStartOrReset}
-                title={snapshot.phase === "idle" ? "开始专注番茄钟" : "重置番茄钟"}
-              >
-                {snapshot.phase === "idle" ? (
-                  <Play size={13} />
-                ) : (
-                  <RotateCcw size={13} />
-                )}
-              </button>
-              <button
-                className="dock-icon-btn"
-                onClick={() => triggerInstantBreakPreview()}
-                title="立即试玩休息模式"
-              >
-                <Zap size={13} />
-              </button>
-              <button
-                className="dock-icon-btn accent"
-                onClick={handleOpenStudio}
-                title="打开宠物工坊 / AI 抠图与设置"
-              >
-                <SlidersHorizontal size={13} />
-              </button>
-              <button
-                className="dock-icon-btn"
-                onClick={handleBossHide}
-                title="老板键隐藏 (Ctrl+Alt+H)"
-              >
-                <EyeOff size={13} />
-              </button>
+      {!isTauriRuntime() &&
+        embeddedStudioOpen &&
+        !isTakeoverVisible &&
+        embeddedStudioClient && (
+          <div className="embedded-studio-backdrop">
+            <div className="embedded-studio-shell">
+              <StudioView client={embeddedStudioClient} />
             </div>
           </div>
-        </div>
-      )}
+        )}
     </div>
   );
 }
